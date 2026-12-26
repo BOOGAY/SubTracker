@@ -1277,7 +1277,7 @@ Hard requirements:
       notificationDedupCleanup: '[cron] notification dedup cleanup: deleted {deleted} old records',
       exchangeRatesRefreshed: '[cron] exchange rates refreshed',
       exchangeRateRefreshFailed: '[cron] exchange rate refresh failed',
-      notificationPlanScan: '[cron] independent notification plans scanned: candidates {processedCount}, matched {matchedPlanCount}, notified {notificationCount}, successful channels {successful}',
+      notificationPlanScan: '[cron] independent notification plans scanned: candidates {processedCount}, matched {matchedPlanCount}, notified {notificationCount}, successful channels {successful}, errors {errors}',
       reminderScanFailed: '[cron] reminder scan failed'
     }
   },
@@ -1349,6 +1349,7 @@ Hard requirements:
         invalidSubscriptionId: 'Invalid subscription id',
         invalidSubscriptionPayload: 'Invalid subscription payload',
         invalidUpdatePayload: 'Invalid update payload',
+        notificationPlansChanged: 'Notification plans have changed. Refresh the page and edit again. Your changes were not saved.',
         invalidRenewPayload: 'Invalid renew payload',
         invalidWebhookUrlRequired: 'URL is required when Webhook is enabled'
       },

@@ -1,12 +1,12 @@
 import { getMessage, type AppLocale } from '@subtracker/shared'
+import type { NotificationPlan, Prisma } from '@prisma/client'
 import { prisma } from '../db'
-import { addInterval, toIsoDate } from '../utils/date'
+import { toIsoDate } from '../utils/date'
+import { nextPlanDate } from './notification-plan-date'
 import {
   endOfDayDateInTimezone,
   formatDateInTimezone,
-  formatDateTimeInTimezone,
-  getNowInTimezone,
-  toTimezonedDayjs
+  formatDateTimeInTimezone
 } from '../utils/timezone'
 import { getNotificationScanSettings } from './settings.service'
 import { dispatchNotificationEvent, type NotificationChannelResult } from './channel-notification.service'
@@ -31,6 +31,7 @@ export type NotificationPlanScanResult = {
   processedCount: number
   matchedPlanCount: number
   notificationCount: number
+  failures: Array<{ planId: string; reason: 'invalid_schedule' | 'delivery_error' }>
   scanTime: string
   timezone: string
   notifications: Array<{
@@ -99,16 +100,6 @@ function buildPlanPayload(
   }
 }
 
-function resolvePlanTrigger(planDate: Date, notifyTime: string, timezone: string) {
-  const [hour, minute] = notifyTime.split(':').map(Number)
-  return toTimezonedDayjs(planDate, timezone)
-    .startOf('day')
-    .hour(hour)
-    .minute(minute)
-    .second(0)
-    .millisecond(0)
-}
-
 function buildPlanDispatchParams(
   plan: {
     id: string
@@ -161,43 +152,44 @@ function buildPlanDispatchParams(
   }
 }
 
-async function advancePlanIfDelivered(
-  plan: {
-    id: string
-    nextDate: Date
-    intervalCount: number
-    intervalUnit: 'day' | 'week' | 'month' | 'quarter' | 'year'
-    autoAdvance: boolean
-  },
+// The scheduler and the manual scan can overlap within the same API process.
+const delivering = new Set<string>()
+
+async function deliverPlan(
+  plan: NotificationPlan,
+  params: NotificationDispatchParams,
   now: Date,
-  timezone: string
+  timezone: string,
+  locale: AppLocale
 ) {
-  if (!plan.autoAdvance) {
-    await prisma.notificationPlan.update({
-      where: { id: plan.id },
-      data: { enabled: false }
-    })
-    return
+  if (delivering.has(plan.id)) return
+  delivering.add(plan.id)
+  try {
+    const where: Prisma.NotificationPlanWhereInput = {
+      id: plan.id, enabled: true, updatedAt: plan.updatedAt, nextDate: plan.nextDate,
+      subscription: { status: { in: ['active', 'expired'] }, webhookEnabled: true }
+    }
+    // Other deliveries may have taken long enough for this snapshot to go stale.
+    if (!await prisma.notificationPlan.findFirst({ where, select: { id: true } })) return
+    const advance = plan.autoAdvance ? { nextDate: nextPlanDate(plan, now, timezone) } : { enabled: false }
+    const results = await dispatchNotificationEvent(params, { locale })
+    const delivered = results.some((item) => item.status === 'success' ||
+      (item.status === 'skipped' && item.message === item.channel + '_already_sent'))
+    if (delivered && !results.some((item) => item.status === 'failed')) {
+      // A concurrent reschedule, pause or deletion wins over an in-flight delivery.
+      await prisma.notificationPlan.updateMany({ where, data: advance })
+    }
+    return results
+  } finally {
+    delivering.delete(plan.id)
   }
-
-  let nextDate = addInterval(plan.nextDate, plan.intervalCount, plan.intervalUnit, timezone)
-  let guard = 0
-  while (!toTimezonedDayjs(nextDate, timezone).isAfter(toTimezonedDayjs(now, timezone), 'day') && guard < 120) {
-    nextDate = addInterval(nextDate, plan.intervalCount, plan.intervalUnit, timezone)
-    guard += 1
-  }
-
-  await prisma.notificationPlan.update({
-    where: { id: plan.id },
-    data: { nextDate }
-  })
 }
 
 export async function scanNotificationPlans(today = new Date(), options: PlanScanOptions = {}): Promise<NotificationPlanScanResult> {
   const settings = await getNotificationScanSettings()
   const timezone = settings.timezone
   const locale = options.locale ?? settings.locale
-  const now = getNowInTimezone(today, timezone).second(0).millisecond(0)
+  const localMinute = formatDateTimeInTimezone(today, timezone).slice(0, 16)
   const plans = await prisma.notificationPlan.findMany({
     where: {
       enabled: true,
@@ -216,30 +208,32 @@ export async function scanNotificationPlans(today = new Date(), options: PlanSca
   })
 
   const notifications: NotificationPlanScanResult['notifications'] = []
+  const failures: NotificationPlanScanResult['failures'] = []
   let matchedPlanCount = 0
 
   for (const plan of plans) {
-    const trigger = resolvePlanTrigger(plan.nextDate, plan.notifyTime, timezone)
-    if (now.isBefore(trigger)) continue
+    const date = formatDateInTimezone(plan.nextDate, timezone)
+    if (localMinute < date + ' ' + plan.notifyTime) continue
 
     matchedPlanCount += 1
-    const params = buildPlanDispatchParams(plan, plan.subscription, timezone)
-    const channelResults = options.dryRun
-      ? [{ channel: 'email' as const, status: 'skipped' as const, message: 'dry_run' }]
-      : await dispatchNotificationEvent(params, { locale })
-    const hasFailure = channelResults.some((item) => item.status === 'failed')
-    const hasSuccess = channelResults.some((item) => item.status === 'success')
-
-    if (!options.dryRun && hasSuccess && !hasFailure) {
-      await advancePlanIfDelivered(plan, today, timezone)
+    let channelResults: NotificationChannelResult[] | undefined
+    try {
+      const params = buildPlanDispatchParams(plan, plan.subscription, timezone)
+      channelResults = options.dryRun
+        ? [{ channel: 'email', status: 'skipped', message: 'dry_run' }]
+        : await deliverPlan(plan, params, today, timezone, locale)
+    } catch (error) {
+      failures.push({ planId: plan.id, reason: error instanceof RangeError ? 'invalid_schedule' : 'delivery_error' })
+      continue
     }
+    if (!channelResults) continue
 
     notifications.push({
       planId: plan.id,
       planName: plan.name,
       subscriptionId: plan.subscription.id,
       subscriptionName: plan.subscription.name,
-      nextDate: formatDateInTimezone(plan.nextDate, timezone),
+      nextDate: date,
       channelResults
     })
   }
@@ -248,7 +242,8 @@ export async function scanNotificationPlans(today = new Date(), options: PlanSca
     processedCount: plans.length,
     matchedPlanCount,
     notificationCount: notifications.length,
-    scanTime: formatDateTimeInTimezone(now.toDate(), timezone),
+    failures,
+    scanTime: localMinute + ':00',
     timezone,
     notifications
   }
@@ -263,6 +258,7 @@ export function formatNotificationPlanScan(result: NotificationPlanScanResult) {
     processedCount: result.processedCount,
     matchedPlanCount: result.matchedPlanCount,
     notificationCount: result.notificationCount,
+    errors: result.failures.length,
     successful
   })
 }

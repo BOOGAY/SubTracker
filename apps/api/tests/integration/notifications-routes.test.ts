@@ -19,6 +19,7 @@ const notificationMocks = vi.hoisted(() => ({
   sendTestAppriseNotificationMock: vi.fn(),
   sendTestAppriseNotificationWithConfigMock: vi.fn(),
   scanRenewalNotificationsMock: vi.fn(),
+  scanNotificationPlansMock: vi.fn(),
   sendTestWebhookNotificationMock: vi.fn(),
   sendTestWebhookNotificationWithConfigMock: vi.fn()
 }))
@@ -44,6 +45,10 @@ vi.mock('../../src/services/channel-notification.service', () => ({
 
 vi.mock('../../src/services/notification.service', () => ({
   scanRenewalNotifications: notificationMocks.scanRenewalNotificationsMock
+}))
+
+vi.mock('../../src/services/notification-plan.service', () => ({
+  scanNotificationPlans: notificationMocks.scanNotificationPlansMock
 }))
 
 vi.mock('../../src/services/webhook.service', () => ({
@@ -85,6 +90,7 @@ describe('notification routes', () => {
     notificationMocks.sendTestAppriseNotificationMock.mockReset()
     notificationMocks.sendTestAppriseNotificationWithConfigMock.mockReset()
     notificationMocks.scanRenewalNotificationsMock.mockReset()
+    notificationMocks.scanNotificationPlansMock.mockReset().mockResolvedValue({ processedCount: 2 })
     notificationMocks.sendTestWebhookNotificationMock.mockReset()
     notificationMocks.sendTestWebhookNotificationWithConfigMock.mockReset()
     notificationMocks.sendTestBarkNotificationMock.mockResolvedValue({ success: true })
@@ -288,6 +294,11 @@ describe('notification routes', () => {
       locale: 'en-US'
     })
     expect(res.json().data.processedCount).toBe(1)
+    expect(notificationMocks.scanNotificationPlansMock).toHaveBeenCalledWith(new Date('2026-05-01T17:15:00.000+08:00'), {
+      dryRun: true,
+      locale: 'en-US'
+    })
+    expect(res.json().data.notificationPlans.processedCount).toBe(2)
   })
 
   it('passes locale to webhook test with payload', async () => {

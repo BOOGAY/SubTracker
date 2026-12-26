@@ -241,11 +241,39 @@ describe('channel notification dedup for merged reminders', () => {
     const { dispatchNotificationEvent } = await import('../../src/services/channel-notification.service')
     const results = await dispatchNotificationEvent(baseMergedParams)
 
+    expect(channelState.getNotificationChannelSettingsMock).toHaveBeenCalledTimes(1)
+    expect(results.map((item) => item.channel)).toEqual([
+      'webhook', 'email', 'pushplus', 'telegram', 'serverchan', 'gotify', 'bark', 'notifyx', 'apprise'
+    ])
     expect(channelState.sendMailMock).not.toHaveBeenCalled()
     expect(results.find((result) => result.channel === 'email')).toMatchObject({
       status: 'skipped',
       message: 'email_already_sent'
     })
+  })
+
+  it('recovers from a transient settings failure without failing the remaining channels', async () => {
+    channelState.getNotificationChannelSettingsMock.mockRejectedValueOnce(new Error('test read error'))
+    const { dispatchNotificationEvent } = await import('../../src/services/channel-notification.service')
+    const results = await dispatchNotificationEvent(baseMergedParams)
+    expect(channelState.getNotificationChannelSettingsMock).toHaveBeenCalledTimes(2)
+    expect(results.filter((row) => row.status === 'failed')).toEqual([
+      { channel: 'email', status: 'failed', message: 'test read error' }
+    ])
+    expect(results[2]).toEqual({ channel: 'pushplus', status: 'skipped', message: 'pushplus_disabled' })
+  })
+
+  it('reports persistent settings failures for each direct channel and preserves the webhook result', async () => {
+    for (let i = 0; i < 8; i++) {
+      channelState.getNotificationChannelSettingsMock.mockRejectedValueOnce(new Error('test read error'))
+    }
+    const { dispatchNotificationEvent } = await import('../../src/services/channel-notification.service')
+    const results = await dispatchNotificationEvent(baseMergedParams)
+    expect(channelState.getNotificationChannelSettingsMock).toHaveBeenCalledTimes(8)
+    expect(results[0].channel).toBe('webhook')
+    expect(results.slice(1)).toHaveLength(8)
+    expect(results.slice(1).every((row) => row.status === 'failed' && row.message === 'test read error')).toBe(true)
+    expect(channelState.sendMailMock).not.toHaveBeenCalled()
   })
 
   it('downgrades to a single-notification template when only one merged entry is still pending', async () => {

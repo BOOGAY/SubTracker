@@ -9,6 +9,7 @@ const cleanupState = vi.hoisted(() => ({
 vi.mock('../../src/db', () => ({
   prisma: {
     setting: {
+      findMany: vi.fn(async () => []),
       deleteMany: cleanupState.settingDeleteManyMock
     }
   }

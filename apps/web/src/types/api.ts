@@ -55,6 +55,7 @@ export interface Tag {
 
 export interface NotificationPlan {
   id?: string
+  updatedAt?: string
   name: string
   amount: number
   currency: string

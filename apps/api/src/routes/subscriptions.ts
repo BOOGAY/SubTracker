@@ -19,6 +19,11 @@ import {
   sortSubscriptionsByOrder
 } from '../services/subscription-order.service'
 import { renewSubscription } from '../services/subscription.service'
+import {
+  createNotificationPlans,
+  NotificationPlanConflict,
+  syncNotificationPlans
+} from '../services/notification-plan-sync.service'
 import { calculateSubscriptionRemainingValue } from '../services/subscription-value.service'
 import { flattenSubscriptionTags, normalizeTagIds, replaceSubscriptionTags } from '../services/tag.service'
 import {
@@ -125,48 +130,6 @@ function normalizeSubscriptionPayloadWebsiteUrl<T extends Record<string, unknown
     },
     websiteUrlError: null
   }
-}
-
-async function replaceNotificationPlans(
-  db: Prisma.TransactionClient,
-  subscriptionId: string,
-  plans: Array<{
-    name: string
-    amount: number
-    currency: string
-    intervalCount: number
-    intervalUnit: 'day' | 'week' | 'month' | 'quarter' | 'year'
-    nextDate: string
-    enabled: boolean
-    autoAdvance: boolean
-    notifyTime: string
-    titleTemplate: string
-    bodyTemplate: string
-    notes: string
-  }>,
-  timezone: string
-) {
-  await db.notificationPlan.deleteMany({ where: { subscriptionId } })
-
-  if (plans.length === 0) return
-
-  await db.notificationPlan.createMany({
-    data: plans.map((plan) => ({
-      subscriptionId,
-      name: plan.name,
-      amount: plan.amount,
-      currency: plan.currency,
-      intervalCount: plan.intervalCount,
-      intervalUnit: plan.intervalUnit,
-      nextDate: parseDateInTimezone(plan.nextDate, timezone),
-      enabled: plan.enabled,
-      autoAdvance: plan.autoAdvance,
-      notifyTime: plan.notifyTime,
-      titleTemplate: plan.titleTemplate,
-      bodyTemplate: plan.bodyTemplate,
-      notes: plan.notes
-    }))
-  })
 }
 
 async function runBatchAction(
@@ -628,7 +591,7 @@ export async function subscriptionRoutes(app: FastifyInstance) {
 
     const timezone = await getAppTimezone()
 
-    const created = await prisma.$transaction(async (tx: any) => {
+    const created = await prisma.$transaction(async (tx) => {
       const subscription = await tx.subscription.create({
         data: {
           name: parsed.data.name,
@@ -657,9 +620,7 @@ export async function subscriptionRoutes(app: FastifyInstance) {
       })
 
       await replaceSubscriptionTags(tx, subscription.id, tagIds)
-      if (parsed.data.notificationPlans.length > 0) {
-        await replaceNotificationPlans(tx, subscription.id, parsed.data.notificationPlans, timezone)
-      }
+      await createNotificationPlans(tx, subscription.id, parsed.data.notificationPlans, timezone)
       return tx.subscription.findUniqueOrThrow({
         where: { id: subscription.id },
         include: subscriptionInclude
@@ -698,18 +659,33 @@ export async function subscriptionRoutes(app: FastifyInstance) {
 
     const payload = parsed.data
 
+    let reminderFields: Awaited<ReturnType<typeof resolveSubscriptionReminderFields>>
     try {
-      const reminderFields = await resolveSubscriptionReminderFields(payload)
-      const normalizedLogo =
+      reminderFields = await resolveSubscriptionReminderFields(payload)
+    } catch {
+      return sendError(reply, 422, 'validation_error', 'api.errors.validation.invalidReminderRules', undefined, {
+        locale: request.locale
+      })
+    }
+
+    let normalizedLogo
+    try {
+      normalizedLogo =
         payload.logoUrl !== undefined || payload.logoSource !== undefined
           ? await normalizeLogoForStorage({
               logoUrl: payload.logoUrl ?? null,
               logoSource: payload.logoSource ?? null
             }, request.locale)
           : null
+    } catch (error) {
+      return sendError(reply, 400, 'logo_import_failed', error instanceof Error ? error.message : 'api.errors.subscriptions.logoImportFailed', undefined, {
+        locale: request.locale
+      })
+    }
 
+    try {
       const timezone = await getAppTimezone()
-      const updated = await prisma.$transaction(async (tx: any) => {
+      const updated = await prisma.$transaction(async (tx) => {
         const tagIds = payload.tagIds !== undefined ? normalizeTagIds(payload.tagIds) : null
         const existing = await tx.subscription.findUnique({
           where: { id: params.data.id }
@@ -765,7 +741,7 @@ export async function subscriptionRoutes(app: FastifyInstance) {
         }
 
         if (payload.notificationPlans !== undefined) {
-          await replaceNotificationPlans(tx, subscription.id, payload.notificationPlans, timezone)
+          await syncNotificationPlans(tx, subscription.id, payload.notificationPlans, timezone, payload.expectedNotificationPlans)
         }
 
         return tx.subscription.findUniqueOrThrow({
@@ -776,14 +752,15 @@ export async function subscriptionRoutes(app: FastifyInstance) {
 
       return sendOk(reply, flattenSubscriptionTags(updated))
     } catch (error) {
-      if (error instanceof Error && error.message.includes('Logo')) {
-        return sendError(reply, 400, 'logo_import_failed', error.message, undefined, {
+      if (error instanceof NotificationPlanConflict) {
+        return sendError(reply, 409, 'notification_plan_conflict', 'api.errors.validation.notificationPlansChanged', undefined, {
           locale: request.locale
         })
       }
-      return sendError(reply, 404, 'not_found', 'api.errors.subscriptions.notFound', undefined, {
-        locale: request.locale
-      })
+      if (error instanceof Error && error.message === 'api.errors.subscriptions.notFound') {
+        return sendError(reply, 404, 'not_found', error.message, undefined, { locale: request.locale })
+      }
+      throw error
     }
   })
 

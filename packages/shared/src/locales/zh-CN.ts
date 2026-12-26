@@ -1275,7 +1275,7 @@ export default {
       notificationDedupCleanup: '[cron] notification dedup cleanup：清理 {deleted} 条旧记录',
       exchangeRatesRefreshed: '[cron] exchange rates refreshed',
       exchangeRateRefreshFailed: '[cron] exchange rate refresh failed',
-      notificationPlanScan: '[cron] 独立通知计划扫描：候选 {processedCount}，命中 {matchedPlanCount}，通知 {notificationCount}，成功渠道 {successful}',
+      notificationPlanScan: '[cron] 独立通知计划扫描：候选 {processedCount}，命中 {matchedPlanCount}，通知 {notificationCount}，成功渠道 {successful}，处理异常 {errors}',
       reminderScanFailed: '[cron] reminder scan failed'
     }
   },
@@ -1347,6 +1347,7 @@ export default {
         invalidSubscriptionId: '订阅 ID 不合法',
         invalidSubscriptionPayload: '订阅请求体不合法',
         invalidUpdatePayload: '订阅更新请求体不合法',
+        notificationPlansChanged: '通知计划已变更，请刷新页面后重新编辑。此次更改未保存。',
         invalidRenewPayload: '续订请求体不合法',
         invalidWebhookUrlRequired: '启用 Webhook 时必须填写 URL'
       },

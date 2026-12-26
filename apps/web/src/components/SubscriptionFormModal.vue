@@ -439,7 +439,10 @@ import {
 } from '@/utils/subscription-form'
 import { useLocalizedMessage } from '@/utils/localized-message'
 import { filterLocalLogoLibrary } from '@/utils/logo-library'
-import type { AiRecognitionResult, LogoSearchResult, NotificationPlan, Subscription, Tag } from '@/types/api'
+import type { AiRecognitionResult, LogoSearchResult, Subscription, Tag } from '@/types/api'
+import {
+  editPlan, refreshPlanDates, serializePlan, snapshotPlans, type NotificationPlanForm
+} from '@/utils/notification-plan-form'
 
 const LOGO_TAB_WEB = 'web'
 const LOGO_TAB_LIBRARY = 'library'
@@ -480,10 +483,7 @@ const logoFileInputRef = ref<HTMLInputElement | null>(null)
 const formErrors = reactive<SubscriptionFormErrors>({})
 const dateFieldMode = ref<'default' | 'model' | 'manual'>('default')
 
-type NotificationPlanForm = Omit<NotificationPlan, 'id' | 'nextDate'> & {
-  localId: string
-  nextDateTs: number | null
-}
+let expectedNotificationPlans: ReturnType<typeof snapshotPlans>
 
 const layoutCols = computed(() => (width.value < 700 ? 1 : 2))
 const moneyCols = computed(() => (width.value < 900 ? 2 : 4))
@@ -581,8 +581,10 @@ watch(
 
 watch(
   () => settings.value?.timezone,
-  (timezone) => {
+  (timezone, previousTimezone) => {
     if (!timezone || !props.show) return
+
+    refreshPlanDates(form.notificationPlans, props.model?.notificationPlans ?? [], timezone, previousTimezone)
 
     if (dateFieldMode.value === 'default') {
       applyDefaultDateValues(timezone)
@@ -615,6 +617,7 @@ function applyModelDateValues(model: Subscription, timezone = settings.value?.ti
 }
 
 function resetForm() {
+  expectedNotificationPlans = undefined
   form.name = ''
   form.tagIds = []
   form.description = ''
@@ -657,21 +660,9 @@ function hydrateFromModel(model: Subscription) {
   form.websiteUrl = model.websiteUrl ?? ''
   form.logoUrl = model.logoUrl ?? ''
   form.logoSource = model.logoSource ?? ''
-  form.notificationPlans = (model.notificationPlans ?? []).map((plan, index) => ({
-    localId: plan.id ?? `plan-${index}-${Date.now()}`,
-    name: plan.name,
-    amount: plan.amount,
-    currency: plan.currency,
-    intervalCount: plan.intervalCount,
-    intervalUnit: plan.intervalUnit,
-    nextDateTs: businessDateToPickerTs(plan.nextDate, settings.value?.timezone),
-    enabled: plan.enabled,
-    autoAdvance: plan.autoAdvance,
-    notifyTime: plan.notifyTime,
-    titleTemplate: plan.titleTemplate,
-    bodyTemplate: plan.bodyTemplate,
-    notes: plan.notes
-  }))
+  const plans = model.notificationPlans ?? []
+  expectedNotificationPlans = snapshotPlans(plans)
+  form.notificationPlans = plans.map((plan, index) => editPlan(plan, index, settings.value?.timezone))
   logoCandidates.value = []
   localLogoSearchQuery.value = ''
   showLogoPanel.value = false
@@ -998,20 +989,8 @@ function submit() {
       websiteUrl: validation.normalizedWebsiteUrl,
       logoUrl: form.logoUrl || null,
       logoSource: form.logoSource || null,
-      notificationPlans: form.notificationPlans.map((plan) => ({
-        name: plan.name.trim(),
-        amount: Number(plan.amount ?? 0),
-        currency: plan.currency,
-        intervalCount: Number(plan.intervalCount || 1),
-        intervalUnit: plan.intervalUnit,
-        nextDate: pickerTsToDateString(plan.nextDateTs!),
-        enabled: plan.enabled,
-        autoAdvance: plan.autoAdvance,
-        notifyTime: plan.notifyTime,
-        titleTemplate: plan.titleTemplate,
-        bodyTemplate: plan.bodyTemplate,
-        notes: plan.notes
-      }))
+      ...(expectedNotificationPlans ? { expectedNotificationPlans } : {}),
+      notificationPlans: form.notificationPlans.map(serializePlan)
     },
     props.model?.id
   )

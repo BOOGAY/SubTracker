@@ -84,23 +84,14 @@ type NotificationLocaleContext = {
   targetId?: string
 }
 
-type DirectChannelDispatchOptions = {
-  channel: 'email' | 'pushplus' | 'telegram' | 'serverchan' | 'gotify' | 'bark' | 'notifyx' | 'apprise'
-  templateGroup: NotificationTemplateGroup
-  templateConfig?: Awaited<ReturnType<typeof getNotificationChannelSettings>>['notificationTemplateConfig']
-  enabled: boolean
-  disabledMessage: string
-  alreadySentMessage: string
-  send: (message: DirectNotificationMessage) => Promise<void>
-}
+type DirectChannel = Exclude<NotificationChannelResult['channel'], 'webhook'>
+type ChannelSettings = Awaited<ReturnType<typeof getNotificationChannelSettings>>
+type Sender = (message: DirectNotificationMessage, settings: ChannelSettings, locale: AppLocale) => Promise<unknown>
 
 const NOTIFICATION_DEDUP_KEY_PREFIX = 'notification:'
 export const NOTIFICATION_DEDUP_RETENTION_DAYS = 30
 
-const CHANNEL_TEMPLATE_GROUPS: Record<
-  DirectChannelDispatchOptions['channel'],
-  NotificationTemplateGroup
-> = {
+const CHANNEL_TEMPLATE_GROUPS: Record<DirectChannel, NotificationTemplateGroup> = {
   email: 'html',
   pushplus: 'html',
   telegram: 'markdown',
@@ -112,7 +103,7 @@ const CHANNEL_TEMPLATE_GROUPS: Record<
 }
 
 function buildNotificationKey(
-  channel: 'email' | 'pushplus' | 'telegram' | 'serverchan' | 'gotify' | 'bark' | 'notifyx' | 'apprise',
+  channel: DirectChannel,
   params: NotificationDispatchParams
 ) {
   return `${NOTIFICATION_DEDUP_KEY_PREFIX}${channel}:${params.eventType}:${params.resourceKey}:${params.periodKey}`
@@ -123,10 +114,35 @@ export async function cleanupOldNotificationDedupSettings(
   retentionDays = NOTIFICATION_DEDUP_RETENTION_DAYS
 ) {
   const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000)
+  // A failing channel can keep a plan on the same period beyond the normal
+  // retention window. Other channels must not resend that period on cleanup.
+  const marker = ':subscription.reminder_due:notification-plan:'
+  const expired = await prisma.setting.findMany({
+    where: {
+      key: { startsWith: NOTIFICATION_DEDUP_KEY_PREFIX, contains: marker },
+      updatedAt: { lt: cutoff }
+    },
+    select: { key: true }
+  })
+  const retained: string[] = []
+  if (expired.length) {
+    const timezone = await getAppTimezone()
+    const plans = await prisma.notificationPlan.findMany({
+      where: { enabled: true },
+      select: { id: true, nextDate: true, notifyTime: true }
+    })
+    const current = new Set(plans.map((plan) =>
+      plan.id + ':' + toIsoDate(plan.nextDate, timezone) + ':' + plan.notifyTime
+    ))
+    for (const { key } of expired) {
+      if (current.has(key.slice(key.indexOf(marker) + marker.length))) retained.push(key)
+    }
+  }
   const result = await prisma.setting.deleteMany({
     where: {
       key: {
-        startsWith: NOTIFICATION_DEDUP_KEY_PREFIX
+        startsWith: NOTIFICATION_DEDUP_KEY_PREFIX,
+        ...(retained.length ? { notIn: retained } : {})
       },
       updatedAt: {
         lt: cutoff
@@ -186,21 +202,21 @@ function logNotificationDispatch(params: NotificationDispatchParams, results: No
 }
 
 async function hasNotificationBeenSent(
-  channel: 'email' | 'pushplus' | 'telegram' | 'serverchan' | 'gotify' | 'bark' | 'notifyx' | 'apprise',
+  channel: DirectChannel,
   params: NotificationDispatchParams
 ) {
   return getSetting<boolean>(buildNotificationKey(channel, params), false)
 }
 
 async function markNotificationSent(
-  channel: 'email' | 'pushplus' | 'telegram' | 'serverchan' | 'gotify' | 'bark' | 'notifyx' | 'apprise',
+  channel: DirectChannel,
   params: NotificationDispatchParams
 ) {
   await setSetting(buildNotificationKey(channel, params), true)
 }
 
 async function resolvePendingNotificationEntries(
-  channel: 'email' | 'pushplus' | 'telegram' | 'serverchan' | 'gotify' | 'bark' | 'notifyx' | 'apprise',
+  channel: DirectChannel,
   params: NotificationDispatchParams
 ) {
   const dedupEntries = params.dedupEntries
@@ -221,7 +237,7 @@ async function resolvePendingNotificationEntries(
 }
 
 async function markNotificationEntriesSent(
-  channel: 'email' | 'pushplus' | 'telegram' | 'serverchan' | 'gotify' | 'bark' | 'notifyx' | 'apprise',
+  channel: DirectChannel,
   params: NotificationDispatchParams
 ) {
   if (params.dedupEntries?.length) {
@@ -327,58 +343,46 @@ async function sendEmailWithProvider(
   await sendSmtpEmailWithConfig(message, smtpConfig)
 }
 
-async function dispatchDirectChannelNotification(
-  params: NotificationDispatchParams,
-  options: DirectChannelDispatchOptions,
-  locale: AppLocale
-): Promise<NotificationChannelResult> {
-  if (!options.enabled) {
-    return {
-      channel: options.channel,
-      status: 'skipped',
-      message: options.disabledMessage
-    }
-  }
-
-  const pendingEntries = await resolvePendingNotificationEntries(options.channel, params)
-  const dispatchParams = resolveDispatchParamsForChannel(params, pendingEntries)
-  if (!dispatchParams) {
-    return {
-      channel: options.channel,
-      status: 'skipped',
-      message: options.alreadySentMessage
-    }
-  }
-
-  await options.send(
-    buildNotificationMessage(dispatchParams, locale, {
-      group: options.templateGroup,
-      templateConfig: options.templateConfig,
-      customTemplate: dispatchParams.customTemplate
-    })
-  )
-  await markNotificationEntriesSent(options.channel, dispatchParams)
-
-  return {
-    channel: options.channel,
-    status: 'success'
-  }
+const DIRECT_SENDERS: Record<DirectChannel, Sender> = {
+  email: (message, settings) =>
+    sendEmailWithProvider(message, settings.emailProvider, settings.smtpConfig, settings.resendConfig),
+  pushplus: (message, settings) => sendPushplusWithConfig(message, settings.pushplusConfig),
+  telegram: (message, settings) => sendTelegramWithConfig(message, settings.telegramConfig),
+  serverchan: (message, settings) => sendServerchanWithConfig(message, settings.serverchanConfig),
+  gotify: (message, settings, locale) => sendGotifyWithConfig(message, settings.gotifyConfig, locale),
+  bark: (message, settings, locale) => sendBarkWithConfig(message, settings.barkConfig, locale),
+  notifyx: (message, settings) => sendNotifyxWithConfig(message, settings.notifyxConfig),
+  apprise: (message, settings, locale) => sendAppriseWithConfig(message, settings.appriseConfig, {
+    locale,
+    syncBeforeSend: settings.appriseConfig.lastSyncStatus !== 'synced'
+  })
 }
 
-async function sendEmailNotification(
+async function dispatchDirectChannelNotification(
   params: NotificationDispatchParams,
+  channel: DirectChannel,
+  settings: ChannelSettings,
   locale: AppLocale
 ): Promise<NotificationChannelResult> {
-  const settings = await getNotificationChannelSettings()
-  return dispatchDirectChannelNotification(params, {
-    channel: 'email',
-    templateGroup: CHANNEL_TEMPLATE_GROUPS.email,
+  if (!settings[`${channel}NotificationsEnabled`] ||
+      (channel === 'apprise' && !hasEnabledAppriseTargets(settings.appriseConfig))) {
+    return { channel, status: 'skipped', message: channel + '_disabled' }
+  }
+
+  const pendingEntries = await resolvePendingNotificationEntries(channel, params)
+  const dispatchParams = resolveDispatchParamsForChannel(params, pendingEntries)
+  if (!dispatchParams) {
+    return { channel, status: 'skipped', message: channel + '_already_sent' }
+  }
+
+  const message = buildNotificationMessage(dispatchParams, locale, {
+    group: CHANNEL_TEMPLATE_GROUPS[channel],
     templateConfig: settings.notificationTemplateConfig,
-    enabled: settings.emailNotificationsEnabled,
-    disabledMessage: 'email_disabled',
-    alreadySentMessage: 'email_already_sent',
-    send: (message) => sendEmailWithProvider(message, settings.emailProvider, settings.smtpConfig, settings.resendConfig)
-  }, locale)
+    customTemplate: dispatchParams.customTemplate
+  })
+  await DIRECT_SENDERS[channel](message, settings, locale)
+  await markNotificationEntriesSent(channel, dispatchParams)
+  return { channel, status: 'success' }
 }
 
 function extractPushplusShortCode(data: unknown): string | undefined {
@@ -449,22 +453,6 @@ async function sendPushplusWithConfig(
   }
 }
 
-async function sendPushplusNotification(
-  params: NotificationDispatchParams,
-  locale: AppLocale
-): Promise<NotificationChannelResult> {
-  const settings = await getNotificationChannelSettings()
-  return dispatchDirectChannelNotification(params, {
-    channel: 'pushplus',
-    templateGroup: CHANNEL_TEMPLATE_GROUPS.pushplus,
-    templateConfig: settings.notificationTemplateConfig,
-    enabled: settings.pushplusNotificationsEnabled,
-    disabledMessage: 'pushplus_disabled',
-    alreadySentMessage: 'pushplus_already_sent',
-    send: (message) => sendPushplusWithConfig(message, settings.pushplusConfig).then(() => undefined)
-  }, locale)
-}
-
 async function sendTelegramWithConfig(message: DirectNotificationMessage, config: TelegramConfigInput) {
   const { botToken, chatId } = config
   if (!botToken || !chatId) {
@@ -503,22 +491,6 @@ async function sendTelegramWithConfig(message: DirectNotificationMessage, config
   if (!parsed?.ok) {
     throw new Error(`${getMessage(DEFAULT_APP_LOCALE, 'api.errors.notifications.telegramRejected')}: ${parsed?.description || rawText || 'unknown error'}`)
   }
-}
-
-async function sendTelegramNotification(
-  params: NotificationDispatchParams,
-  locale: AppLocale
-): Promise<NotificationChannelResult> {
-  const settings = await getNotificationChannelSettings()
-  return dispatchDirectChannelNotification(params, {
-    channel: 'telegram',
-    templateGroup: CHANNEL_TEMPLATE_GROUPS.telegram,
-    templateConfig: settings.notificationTemplateConfig,
-    enabled: settings.telegramNotificationsEnabled,
-    disabledMessage: 'telegram_disabled',
-    alreadySentMessage: 'telegram_already_sent',
-    send: (message) => sendTelegramWithConfig(message, settings.telegramConfig)
-  }, locale)
 }
 
 function resolveServerchanUrl(sendkey: string) {
@@ -570,22 +542,6 @@ async function sendServerchanWithConfig(message: DirectNotificationMessage, conf
   if (!parsed || parsed.code !== 0) {
     throw new Error(`${getMessage(DEFAULT_APP_LOCALE, 'api.errors.notifications.serverchanRejected')}: ${parsed?.message || rawText || 'unknown error'}`)
   }
-}
-
-async function sendServerchanNotification(
-  params: NotificationDispatchParams,
-  locale: AppLocale
-): Promise<NotificationChannelResult> {
-  const settings = await getNotificationChannelSettings()
-  return dispatchDirectChannelNotification(params, {
-    channel: 'serverchan',
-    templateGroup: CHANNEL_TEMPLATE_GROUPS.serverchan,
-    templateConfig: settings.notificationTemplateConfig,
-    enabled: settings.serverchanNotificationsEnabled,
-    disabledMessage: 'serverchan_disabled',
-    alreadySentMessage: 'serverchan_already_sent',
-    send: (message) => sendServerchanWithConfig(message, settings.serverchanConfig)
-  }, locale)
 }
 
 async function sendGotifyWithConfig(message: DirectNotificationMessage, config: GotifyConfigInput, locale: AppLocale = DEFAULT_APP_LOCALE) {
@@ -649,22 +605,6 @@ async function sendGotifyWithConfig(message: DirectNotificationMessage, config: 
     req.write(payload)
     req.end()
   })
-}
-
-async function sendGotifyNotification(
-  params: NotificationDispatchParams,
-  locale: AppLocale
-): Promise<NotificationChannelResult> {
-  const settings = await getNotificationChannelSettings()
-  return dispatchDirectChannelNotification(params, {
-    channel: 'gotify',
-    templateGroup: CHANNEL_TEMPLATE_GROUPS.gotify,
-    templateConfig: settings.notificationTemplateConfig,
-    enabled: settings.gotifyNotificationsEnabled,
-    disabledMessage: 'gotify_disabled',
-    alreadySentMessage: 'gotify_already_sent',
-    send: (message) => sendGotifyWithConfig(message, settings.gotifyConfig, locale)
-  }, locale)
 }
 
 function normalizeMarkdownNotificationText(text: string) {
@@ -772,22 +712,6 @@ async function sendBarkWithConfig(
   }
 }
 
-async function sendBarkNotification(
-  params: NotificationDispatchParams,
-  locale: AppLocale
-): Promise<NotificationChannelResult> {
-  const settings = await getNotificationChannelSettings()
-  return dispatchDirectChannelNotification(params, {
-    channel: 'bark',
-    templateGroup: CHANNEL_TEMPLATE_GROUPS.bark,
-    templateConfig: settings.notificationTemplateConfig,
-    enabled: settings.barkNotificationsEnabled,
-    disabledMessage: 'bark_disabled',
-    alreadySentMessage: 'bark_already_sent',
-    send: (message) => sendBarkWithConfig(message, settings.barkConfig, locale)
-  }, locale)
-}
-
 async function sendNotifyxWithConfig(message: DirectNotificationMessage, config: NotifyxConfigInput) {
   const apiKey = config.apiKey?.trim()
   if (!apiKey) {
@@ -828,42 +752,6 @@ async function sendNotifyxWithConfig(message: DirectNotificationMessage, config:
   }
 }
 
-async function sendNotifyxNotification(
-  params: NotificationDispatchParams,
-  locale: AppLocale
-): Promise<NotificationChannelResult> {
-  const settings = await getNotificationChannelSettings()
-  return dispatchDirectChannelNotification(params, {
-    channel: 'notifyx',
-    templateGroup: CHANNEL_TEMPLATE_GROUPS.notifyx,
-    templateConfig: settings.notificationTemplateConfig,
-    enabled: settings.notifyxNotificationsEnabled,
-    disabledMessage: 'notifyx_disabled',
-    alreadySentMessage: 'notifyx_already_sent',
-    send: (message) => sendNotifyxWithConfig(message, settings.notifyxConfig)
-  }, locale)
-}
-
-async function sendAppriseNotification(
-  params: NotificationDispatchParams,
-  locale: AppLocale
-): Promise<NotificationChannelResult> {
-  const settings = await getNotificationChannelSettings()
-  return dispatchDirectChannelNotification(params, {
-    channel: 'apprise',
-    templateGroup: CHANNEL_TEMPLATE_GROUPS.apprise,
-    templateConfig: settings.notificationTemplateConfig,
-    enabled: settings.appriseNotificationsEnabled && hasEnabledAppriseTargets(settings.appriseConfig),
-    disabledMessage: 'apprise_disabled',
-    alreadySentMessage: 'apprise_already_sent',
-    send: (message) =>
-      sendAppriseWithConfig(message, settings.appriseConfig, {
-        locale,
-        syncBeforeSend: settings.appriseConfig.lastSyncStatus !== 'synced'
-      })
-  }, locale)
-}
-
 export async function dispatchNotificationEvent(
   params: NotificationDispatchParams,
   context: NotificationLocaleContext = {}
@@ -882,61 +770,20 @@ export async function dispatchNotificationEvent(
     })
   }
 
-  const emailResult = (await Promise.resolve(sendEmailNotification(params, locale)).catch((error) => ({
-    channel: 'email',
-    status: 'failed',
-    message: error instanceof Error ? error.message : 'email_dispatch_failed'
-  }))) as NotificationChannelResult
-  results.push(emailResult)
-
-  const pushplusResult = (await Promise.resolve(sendPushplusNotification(params, locale)).catch((error) => ({
-    channel: 'pushplus',
-    status: 'failed',
-    message: error instanceof Error ? error.message : 'pushplus_dispatch_failed'
-  }))) as NotificationChannelResult
-  results.push(pushplusResult)
-
-  const telegramResult = (await Promise.resolve(sendTelegramNotification(params, locale)).catch((error) => ({
-    channel: 'telegram',
-    status: 'failed',
-    message: error instanceof Error ? error.message : 'telegram_dispatch_failed'
-  }))) as NotificationChannelResult
-  results.push(telegramResult)
-
-  const serverchanResult = (await Promise.resolve(sendServerchanNotification(params, locale)).catch((error) => ({
-    channel: 'serverchan',
-    status: 'failed',
-    message: error instanceof Error ? error.message : 'serverchan_dispatch_failed'
-  }))) as NotificationChannelResult
-  results.push(serverchanResult)
-
-  const gotifyResult = (await Promise.resolve(sendGotifyNotification(params, locale)).catch((error) => ({
-    channel: 'gotify',
-    status: 'failed',
-    message: error instanceof Error ? error.message : 'gotify_dispatch_failed'
-  }))) as NotificationChannelResult
-  results.push(gotifyResult)
-
-  const barkResult = (await Promise.resolve(sendBarkNotification(params, locale)).catch((error) => ({
-    channel: 'bark',
-    status: 'failed',
-    message: error instanceof Error ? error.message : 'bark_dispatch_failed'
-  }))) as NotificationChannelResult
-  results.push(barkResult)
-
-  const notifyxResult = (await Promise.resolve(sendNotifyxNotification(params, locale)).catch((error) => ({
-    channel: 'notifyx',
-    status: 'failed',
-    message: error instanceof Error ? error.message : 'notifyx_dispatch_failed'
-  }))) as NotificationChannelResult
-  results.push(notifyxResult)
-
-  const appriseResult = (await Promise.resolve(sendAppriseNotification(params, locale)).catch((error) => ({
-    channel: 'apprise',
-    status: 'failed',
-    message: error instanceof Error ? error.message : 'apprise_dispatch_failed'
-  }))) as NotificationChannelResult
-  results.push(appriseResult)
+  // Cache the first successful read. A transient read error must not poison
+  // the remaining channels in this event.
+  let settings: ChannelSettings | undefined
+  for (const channel of Object.keys(DIRECT_SENDERS) as DirectChannel[]) {
+    try {
+      settings ??= await getNotificationChannelSettings()
+      results.push(await dispatchDirectChannelNotification(params, channel, settings, locale))
+    } catch (error) {
+      results.push({
+        channel, status: 'failed',
+        message: error instanceof Error ? error.message : channel + '_dispatch_failed'
+      })
+    }
+  }
 
   logNotificationDispatch(params, results, locale)
 

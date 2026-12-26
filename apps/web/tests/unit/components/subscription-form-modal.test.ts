@@ -20,6 +20,63 @@ vi.mock('@/utils/localized-message', () => ({
 }))
 
 describe('subscription form modal frequency and local logo search', () => {
+  it('submits persistent IDs and the original versions after editing, deleting and adding plans', async () => {
+    const updatedAt = '2026-04-10T00:00:00.000Z'
+    const plan = {
+      name: 'Monthly', amount: 3, currency: 'CNY', intervalCount: 1, intervalUnit: 'month' as const,
+      nextDate: '2026-04-30T16:00:00.000Z', enabled: true, autoAdvance: true, notifyTime: '09:30',
+      titleTemplate: '', bodyTemplate: '', notes: '', updatedAt
+    }
+    const wrapper = mount(SubscriptionFormModal, {
+      attachTo: document.body,
+      props: {
+        show: true, tags: [], currencies: ['CNY'],
+        model: {
+          id: 'subscription', name: 'Test', amount: 10, currency: 'CNY', description: '', status: 'active',
+          billingIntervalCount: 1, billingIntervalUnit: 'month', autoRenew: false, startDate: updatedAt,
+          nextRenewalDate: plan.nextDate, notifyDaysBefore: 3, webhookEnabled: true, notes: '',
+          createdAt: updatedAt, updatedAt,
+          notificationPlans: [{ ...plan, id: 'keep' }, { ...plan, id: 'remove' }]
+        }
+      }
+    })
+    try {
+      await nextTick()
+      const button = (label: string) => Array.from(document.body.querySelectorAll('button'))
+        .find((element) => element.textContent?.trim() === label)!
+      const cards = () => document.body.querySelectorAll('.notification-plan-card')
+      expect(cards()).toHaveLength(2)
+      cards()[1].querySelector('button')!.click()
+      await nextTick()
+      button('添加计划').click()
+      await nextTick()
+      for (const [index, name] of ['Edited', 'New'].entries()) {
+        const input = cards()[index].querySelector('input')!
+        input.value = name
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+      await nextTick()
+      button('保存').click()
+      await nextTick()
+      const [payload, editingId] = wrapper.emitted<[{
+        notificationPlans: Record<string, unknown>[]
+        expectedNotificationPlans: Record<string, unknown>[]
+      }, string]>('submit')![0]
+      expect(editingId).toBe('subscription')
+      expect(payload.expectedNotificationPlans).toEqual([{ id: 'keep', updatedAt }, { id: 'remove', updatedAt }])
+      expect(payload.notificationPlans).toHaveLength(2)
+      expect(payload.notificationPlans[0]).toMatchObject({ name: 'Edited', id: 'keep', nextDate: '2026-05-01' })
+      expect(payload.notificationPlans[1]).toMatchObject({ name: 'New' })
+      expect(payload.notificationPlans[1]).not.toHaveProperty('id')
+      for (const submitted of payload.notificationPlans) {
+        expect(submitted).not.toHaveProperty('localId')
+        expect(submitted).not.toHaveProperty('updatedAt')
+      }
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('renders the complete create form instead of an empty modal body', async () => {
     const runtimeErrors: unknown[] = []
     const host = document.createElement('div')

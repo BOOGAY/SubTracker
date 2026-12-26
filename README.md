@@ -87,6 +87,17 @@ Default credentials:
 - **Login and session controls**: support remember-me sessions, default-password change reminders, and rate limiting after repeated login failures.
 - **Interface**: support Simplified Chinese and English, light, dark, and system themes, with a sticky desktop sidebar and independently scrollable content.
 
+## Independent notification plans
+
+Each subscription can have up to 20 plans with separate amounts, schedules, and templates. The web form keeps each plan's ID and checks the original versions on save. If a scan or another editor changed the plans, the API returns HTTP 409 and the form stays open. Copy any unsaved edits before refreshing.
+
+- On `PATCH /api/v1/subscriptions/:id`, omit `notificationPlans` to leave plans alone. An empty array clears them. A populated array replaces the set. Keep the original `id` on existing plans and omit it on new ones.
+- Send `expectedNotificationPlans` with the original `{ id, updatedAt }` for every plan, including removed rows. Legacy clients without snapshots retain replacement semantics without stale-edit protection. For submissions with no IDs, only exact matches with unchanged multiplicity keep their IDs.
+- Each channel tracks delivery by plan ID, date, and time. Successful channels skip retries while another channel is failing, even past the standard retention window. Catch-up preserves an upcoming reminder later today in the configured timezone.
+- Manual and scheduled scans share an in-process guard. Run one scheduler instance per database. There is no cross-process delivery lock.
+
+After `npm run prisma:generate` and `npm run build -w packages/shared`, run `npm test`. Plan integration tests use disposable SQLite storage and a simulated mail transport.
+
 ## Tech Stack
 
 - **Frontend**: Vue 3, Vite, TypeScript, Naive UI, Pinia, TanStack Query, ECharts

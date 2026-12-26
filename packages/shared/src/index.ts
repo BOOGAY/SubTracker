@@ -238,12 +238,15 @@ export const SubscriptionLogoSchema = z.object({
   logoSource: z.string().max(100).nullable().optional()
 })
 
+// Some restored backups use opaque plan identifiers. On update the API checks
+// ownership against the subscription. New IDs are always generated server-side.
+const StoredPlanId = z.string().min(1).max(191)
 export const NotificationPlanSchema = z.object({
-  id: z.string().cuid().optional(),
+  id: StoredPlanId.optional(),
   name: z.string().min(1).max(100),
   amount: z.number().nonnegative().default(0),
   currency: z.string().length(3).transform((value) => value.toUpperCase()),
-  intervalCount: z.number().int().positive().default(1),
+  intervalCount: z.number().int().positive().max(2147483647).default(1),
   intervalUnit: BillingIntervalUnitSchema,
   nextDate: z.string().date(),
   enabled: z.boolean().default(true),
@@ -276,6 +279,10 @@ export const CreateSubscriptionSchema = z
   .merge(SubscriptionLogoSchema)
 
 export const UpdateSubscriptionSchema = CreateSubscriptionSchema.partial().extend({
+  expectedNotificationPlans: z.array(z.object({
+    id: StoredPlanId,
+    updatedAt: z.string().datetime()
+  })).optional(),
   status: SubscriptionStatusSchema.optional()
 })
 
