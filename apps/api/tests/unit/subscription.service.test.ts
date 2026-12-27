@@ -101,7 +101,7 @@ describe('subscription service', () => {
   it('returns a locale-aware not-found error when the subscription is missing', async () => {
     subscriptionMocks.findUniqueMock.mockResolvedValue(null)
 
-    await expect(renewSubscription('missing', undefined, undefined, undefined, undefined, 'en-US')).rejects.toThrow(
+    await expect(renewSubscription('missing', { locale: 'en-US' })).rejects.toThrow(
       'Subscription not found'
     )
   })

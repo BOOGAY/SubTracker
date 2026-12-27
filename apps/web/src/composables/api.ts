@@ -42,7 +42,7 @@ import type {
 import { clearAuthSession, getStoredToken } from '@/utils/auth-storage'
 import { getApiBaseUrl } from '@/utils/api-base'
 import { getAppLocale } from '@/locales'
-import { getMessage } from '@subtracker/shared'
+import { getMessage, type BatchRenewSubscriptionsInput, type RenewSubscriptionInput } from '@subtracker/shared'
 
 const client = axios.create({
   baseURL: getApiBaseUrl(import.meta.env.VITE_API_BASE_URL),
@@ -249,12 +249,12 @@ export const api = {
     return postOnce<{ success: boolean }>('/subscriptions/reorder', { ids })
   },
 
-  async renewSubscription(id: string, payload: Record<string, unknown> = {}) {
+  async renewSubscription(id: string, payload: RenewSubscriptionInput) {
     return postOnce<{ subscription: Subscription }>(`/subscriptions/${id}/renew`, payload)
   },
 
-  async batchRenewSubscriptions(ids: string[]) {
-    return postOnce<BatchActionResult>('/subscriptions/batch/renew', { ids })
+  async batchRenewSubscriptions(payload: BatchRenewSubscriptionsInput) {
+    return postOnce<BatchActionResult>('/subscriptions/batch/renew', payload)
   },
 
   async pauseSubscription(id: string) {

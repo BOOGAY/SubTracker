@@ -5,6 +5,7 @@ import { prisma } from '../db'
 import { sendCreated, sendError, sendOk } from '../http'
 import type { AppLocale } from '@subtracker/shared'
 import {
+  BatchRenewSubscriptionsSchema,
   CreateSubscriptionSchema,
   LogoSearchSchema,
   LogoUploadSchema,
@@ -18,7 +19,7 @@ import {
   setSubscriptionOrder,
   sortSubscriptionsByOrder
 } from '../services/subscription-order.service'
-import { renewSubscription } from '../services/subscription.service'
+import { RenewalConflict, SubscriptionNotFound, renewSubscription } from '../services/subscription.service'
 import {
   createNotificationPlans,
   NotificationPlanConflict,
@@ -134,7 +135,7 @@ function normalizeSubscriptionPayloadWebsiteUrl<T extends Record<string, unknown
 
 async function runBatchAction(
   ids: string[],
-  action: (id: string) => Promise<void>,
+  action: (id: string, row: { nextRenewalDate: Date; updatedAt: Date }) => Promise<void>,
   options?: {
     locale?: AppLocale
     validate?: (rows: Array<{ id: string; status: string }>) => string | null
@@ -146,7 +147,9 @@ async function runBatchAction(
     },
     select: {
       id: true,
-      status: true
+      status: true,
+      nextRenewalDate: true,
+      updatedAt: true
     }
   })
 
@@ -180,9 +183,10 @@ async function runBatchAction(
   const failures: Array<{ id: string; message: string }> = []
   let successCount = 0
 
+  const byId = new Map(rows.map(row => [row.id, row]))
   for (const id of ids) {
     try {
-      await action(id)
+      await action(id, byId.get(id)!)
       successCount += 1
     } catch (error) {
       failures.push({
@@ -360,16 +364,28 @@ export async function subscriptionRoutes(app: FastifyInstance) {
   })
 
   app.post('/subscriptions/batch/renew', async (request, reply) => {
-    const parsed = parseBatchIds(request.body)
+    const parsed = BatchRenewSubscriptionsSchema.safeParse(request.body)
     if (!parsed.success) {
       return sendError(reply, 422, 'validation_error', 'api.errors.validation.invalidBatchRenewPayload', parsed.error.flatten(), {
         locale: request.locale
       })
     }
 
-    const result = await runBatchAction(parsed.data.ids, async (id) => {
-      await renewSubscription(id)
-    })
+    const expected = new Map(parsed.data.expected?.map(item => [item.id, item]))
+    const timezone = await getAppTimezone()
+    const result = await runBatchAction(parsed.data.ids, async (id, row) => {
+      try {
+        await renewSubscription(id, {
+          timezone, locale: request.locale,
+          expected: expected.get(id) ?? {
+            nextRenewalDate: row.nextRenewalDate.toISOString(), updatedAt: row.updatedAt.toISOString()
+          }
+        })
+      } catch (error) {
+        if (error instanceof RenewalConflict || error instanceof SubscriptionNotFound) throw error
+        throw new Error(getMessage(request.locale ?? 'zh-CN', 'api.errors.subscriptions.renewFailed'))
+      }
+    }, { locale: request.locale })
 
     return sendOk(reply, result)
   })
@@ -781,16 +797,24 @@ export async function subscriptionRoutes(app: FastifyInstance) {
 
     try {
       const timezone = await getAppTimezone()
-      const result = await renewSubscription(
-        params.data.id,
-        parsed.data.paidAt ? parseDateInTimezone(parsed.data.paidAt, timezone) : undefined,
-        parsed.data.amount,
-        parsed.data.currency
-      )
+      const result = await renewSubscription(params.data.id, {
+        ...parsed.data,
+        paidAt: parsed.data.paidAt ? parseDateInTimezone(parsed.data.paidAt, timezone) : undefined,
+        timezone,
+        locale: request.locale
+      })
 
       return sendOk(reply, result)
     } catch (error) {
-      return sendError(reply, 404, 'not_found', error instanceof Error ? error.message : 'api.errors.subscriptions.renewFailed', undefined, {
+      if (error instanceof RenewalConflict) {
+        return sendError(reply, 409, 'renewal_conflict', 'api.errors.subscriptions.renewalConflict', undefined, {
+          locale: request.locale
+        })
+      }
+      if (error instanceof SubscriptionNotFound) {
+        return sendError(reply, 404, 'not_found', 'api.errors.subscriptions.notFound', undefined, { locale: request.locale })
+      }
+      return sendError(reply, 500, 'renew_failed', 'api.errors.subscriptions.renewFailed', undefined, {
         locale: request.locale
       })
     }

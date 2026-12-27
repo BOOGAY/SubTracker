@@ -105,7 +105,7 @@
           </n-button>
         </n-space>
         <n-space wrap>
-          <n-button size="small" type="primary" ghost :disabled="selectedCount === 0" @click="runBatchRenew">
+          <n-button size="small" type="primary" ghost :disabled="!selectedCount || batchRenewalBusy" :loading="batchRenewing" @click="runBatchRenew">
             {{ t('subscriptions.actions.batchRenew') }}
           </n-button>
           <n-button size="small" :disabled="selectedCount === 0" @click="runBatchSetStatus('active')">
@@ -196,6 +196,8 @@
               size="small"
               type="primary"
               ghost
+              :loading="renewals.busy(item.id)"
+              :disabled="renewals.busy(item.id)"
               @click="quickRenew(item)"
             >
               {{ t('subscriptions.actions.renew') }}
@@ -335,7 +337,9 @@ import SubscriptionFormModal from '@/components/SubscriptionFormModal.vue'
 import SubscriptionPaymentRecordsDrawer from '@/components/SubscriptionPaymentRecordsDrawer.vue'
 import type { PaymentRecord, Subscription, SubscriptionDetail, Tag } from '@/types/api'
 import { resolveLogoUrl } from '@/utils/logo'
+import { getStoredToken } from '@/utils/auth-storage'
 import { createSingleFlight } from '@/utils/single-flight'
+import { batchRenewalInput, createRenewalGuard, renewalVersion } from '@/utils/subscription-renewal'
 import { formatSubscriptionTagOverflowTooltip, splitSubscriptionTagsForDisplay } from '@/utils/subscription-tags'
 import { formatDateInTimezone } from '@/utils/timezone'
 import {
@@ -344,6 +348,7 @@ import {
   getBatchStatusText,
   getVisiblePageSubscriptionIds,
   mergeSelectedSubscriptionIds,
+  removeSelectedSubscriptionIds,
   type BatchSettableStatus
 } from '@/utils/subscription-batch'
 import {
@@ -402,6 +407,9 @@ const currentPage = ref(1)
 const desktopPageSize = ref<number>(DEFAULT_SUBSCRIPTION_PAGE_SIZE)
 const batchMode = ref(false)
 const selectedSubscriptionIds = ref<string[]>([])
+const renewals = createRenewalGuard()
+const batchRenewing = ref(false)
+const batchRenewalBusy = computed(() => batchRenewing.value || selectedSubscriptionIds.value.some(renewals.busy))
 
 const statusOptions = computed(() => [
   { label: t('subscriptions.status.active'), value: 'active' },
@@ -763,7 +771,11 @@ const mainColumns = computed(() => [
           h(NButton, { size: 'small', onClick: () => void openRecords(row.id) }, { default: () => t('subscriptions.actions.records') }),
           h(NButton, { size: 'small', onClick: () => openEdit(row) }, { default: () => t('subscriptions.actions.edit') }),
           ...(row.status === 'active' || row.status === 'expired'
-            ? [h(NButton, { size: 'small', type: 'primary', ghost: true, onClick: () => void quickRenew(row) }, { default: () => t('subscriptions.actions.renew') })]
+            ? [h(NButton, {
+                size: 'small', type: 'primary', ghost: true,
+                loading: renewals.busy(row.id), disabled: renewals.busy(row.id),
+                onClick: () => void quickRenew(row)
+              }, { default: () => t('subscriptions.actions.renew') })]
             : []),
           ...statusActions
         ]
@@ -868,7 +880,7 @@ watch(
 )
 
 async function refetchCurrentSubscriptions() {
-  await queryClient.invalidateQueries({ queryKey: ['subscriptions'] })
+  await queryClient.invalidateQueries({ queryKey: ['subscriptions'], refetchType: 'none' })
   await subscriptionsQuery.refetch()
 }
 
@@ -1034,18 +1046,56 @@ function summarizeBatchResult(label: string, result: { successCount: number; fai
 }
 
 async function refreshOpenDetailIfNeeded(ids: string[]) {
-  if (detail.value?.id && ids.includes(detail.value.id)) {
-    detail.value = await api.getSubscription(detail.value.id)
+  const current = detail.value
+  if (showDetailDrawer.value && current && ids.includes(current.id)) {
+    const updated = await api.getSubscription(current.id)
+    if (showDetailDrawer.value && detail.value === current) detail.value = updated
   }
 }
 
+async function submitRenewal(ids: string[], action: () => Promise<void>) {
+  await renewals.run(ids, async () => {
+    const session = getStoredToken()
+    try {
+      await action()
+    } catch (error) {
+      if (session !== getStoredToken()) return
+      message.error(error instanceof Error ? error.message : t('common.errors.requestFailed'))
+    }
+    // Refresh after a conflict or a lost response, too. A server-side write
+    // may have completed before the browser noticed the failure.
+    if (session !== getStoredToken()) return
+    const refreshed = await Promise.allSettled([
+      refetchCurrentSubscriptions(),
+      refreshOpenDetailIfNeeded(ids),
+      ...['calendar-events', 'statistics-overview', 'statistics-budgets'].map(key =>
+        queryClient.invalidateQueries({ queryKey: [key] })
+      )
+    ])
+    if (session === getStoredToken() && (subscriptionsQuery.isError.value || refreshed.some(r => r.status === 'rejected'))) {
+      message.warning(t('subscriptions.messages.renewRefreshFailed'))
+    }
+  })
+}
+
 async function runBatchRenew() {
-  if (!ensureBatchSelection()) return
-  const ids = [...selectedSubscriptionIds.value]
-  const result = await api.batchRenewSubscriptions(ids)
-  summarizeBatchResult(t('subscriptions.actions.batchRenew'), result)
-  await refetchCurrentSubscriptions()
-  await refreshOpenDetailIfNeeded(ids)
+  if (batchRenewalBusy.value || !ensureBatchSelection()) return
+  const payload = batchRenewalInput(selectedSubscriptions.value)
+  batchRenewing.value = true
+  try {
+    await submitRenewal(payload.ids, async () => {
+      const result = await api.batchRenewSubscriptions(payload)
+      const failed = new Set(result.failures.map(item => item.id))
+      if (result.successCount) {
+        selectedSubscriptionIds.value = removeSelectedSubscriptionIds(
+          selectedSubscriptionIds.value, payload.ids.filter(id => !failed.has(id))
+        )
+      }
+      summarizeBatchResult(t('subscriptions.actions.batchRenew'), result)
+    })
+  } finally {
+    batchRenewing.value = false
+  }
 }
 
 async function runBatchSetStatus(status: BatchSettableStatus) {
@@ -1098,12 +1148,10 @@ async function runBatchDelete() {
 }
 
 async function quickRenew(row: Subscription) {
-  await api.renewSubscription(row.id)
-  message.success(t('subscriptions.messages.renewed', { name: row.name }))
-  await refetchCurrentSubscriptions()
-  if (detail.value?.id === row.id) {
-    detail.value = await api.getSubscription(row.id)
-  }
+  await submitRenewal([row.id], async () => {
+    await api.renewSubscription(row.id, { expected: renewalVersion(row) })
+    message.success(t('subscriptions.messages.renewed', { name: row.name }))
+  })
 }
 
 async function pause(id: string) {

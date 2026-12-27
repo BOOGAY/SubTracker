@@ -290,10 +290,25 @@ export const UpdateSubscriptionSchema = CreateSubscriptionSchema.partial().exten
   status: SubscriptionStatusSchema.optional()
 })
 
+export const RenewalVersionSchema = z.object({
+  nextRenewalDate: z.string().datetime(),
+  updatedAt: z.string().datetime()
+})
+
 export const RenewSubscriptionSchema = z.object({
+  expected: RenewalVersionSchema.optional(),
   paidAt: z.string().date().optional(),
   amount: z.number().nonnegative().optional(),
   currency: z.string().length(3).optional()
+})
+
+export const BatchRenewSubscriptionsSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1),
+  expected: z.array(RenewalVersionSchema.extend({ id: z.string().min(1) })).optional()
+}).refine(({ ids, expected }) => {
+  const remaining = new Set(ids)
+  if (remaining.size !== ids.length) return false
+  return !expected || (expected.length === ids.length && expected.every(item => remaining.delete(item.id)))
 })
 
 export const DEFAULT_RESEND_API_URL = 'https://api.resend.com/emails'
@@ -549,6 +564,7 @@ export type WebhookEventType = z.infer<typeof WebhookEventTypeSchema>
 export type CreateSubscriptionInput = z.infer<typeof CreateSubscriptionSchema>
 export type UpdateSubscriptionInput = z.infer<typeof UpdateSubscriptionSchema>
 export type RenewSubscriptionInput = z.infer<typeof RenewSubscriptionSchema>
+export type BatchRenewSubscriptionsInput = z.infer<typeof BatchRenewSubscriptionsSchema>
 export type SettingsInput = z.infer<typeof SettingsSchema>
 export type LoginInput = z.infer<typeof LoginSchema>
 export type ChangeCredentialsInput = z.infer<typeof ChangeCredentialsSchema>

@@ -818,6 +818,7 @@ export default {
       batchDeletePartial:
         'Batch delete finished: deleted {success} subscriptions, skipped {skipped} active subscriptions, failed {failure}',
       renewed: 'Renewed: {name}',
+      renewRefreshFailed: 'Could not refresh subscriptions. Reload and check payments before trying again.',
       paused: 'Paused',
       resumed: 'Resumed',
       cancelled: 'Cancelled',
@@ -1529,6 +1530,7 @@ Hard requirements:
         logoFilenameInvalid: 'Invalid logo filename',
         logoInUseCannotDelete: 'This logo is currently used by subscriptions and cannot be deleted',
         renewFailed: 'Renew failed',
+        renewalConflict: 'The subscription changed. No payment was recorded. Refresh and check the renewal date.',
         activeDeleteNotAllowed: 'Active subscriptions cannot be deleted directly. Pause or cancel them first.',
         batchPauseOnlyActive: 'Only active subscriptions can be paused in batch mode',
         batchCancelOnlyActive: 'Only active subscriptions can be cancelled in batch mode',

@@ -87,6 +87,14 @@ Default credentials:
 - **Login and session controls**: support remember-me sessions, default-password change reminders, and rate limiting after repeated login failures.
 - **Interface**: support Simplified Chinese and English, light, dark, and system themes, with a sticky desktop sidebar and independently scrollable content.
 
+## Renewals and payment history
+
+Renewals follow calendar days in the application timezone. A monthly cycle starting on January 31 advances to February 28 and then March 28 in a non-leap year. Daylight saving changes do not add a billing cycle.
+
+Advancing the due date and recording the payment share a transaction. If another tab or a background job changed the subscription first, check the updated date and payment history before retrying. A batch clears successful selections so you can retry the failed items.
+
+API clients can send an `expected` object containing the full `nextRenewalDate` and `updatedAt` timestamps from the displayed subscription. For batches, send an `expected` array with one entry per selected ID and include its `id`. Older clients can omit this field. In that case the server can only detect concurrent changes made after it reads the subscription. Check payment history before retrying a timed-out request.
+
 ## Importing from Wallos
 
 Select a file and the source timezone, then generate a preview. Changing either selection clears the preview. Each preview can be committed once within 15 minutes. If the database rolls back, you can retry the same preview until it expires. Starting a fresh import of the same file can create duplicate subscriptions.
