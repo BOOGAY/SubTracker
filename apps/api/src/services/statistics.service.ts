@@ -4,7 +4,8 @@ import { ensureExchangeRates } from './exchange-rate.service'
 import { convertAmount } from '../utils/money'
 import { getAppSettings, getResolvedAppLocale } from './settings.service'
 import { projectRenewalEvents } from './projected-renewal.service'
-import { formatDateInTimezone, monthKeyInTimezone, startOfDayDateInTimezone, startOfMonthDateInTimezone, toTimezonedDayjs } from '../utils/timezone'
+import { formatDateInTimezone } from '../utils/timezone'
+import { shiftCalendarDate } from '../utils/calendar-interval'
 
 type BudgetStatus = 'normal' | 'warning' | 'over'
 
@@ -110,41 +111,39 @@ function buildProjectedSeries(
   subscriptions: StatisticsSubscription[],
   baseCurrency: string,
   rates: Awaited<ReturnType<typeof ensureExchangeRates>>,
-  timezone: string
+  timezone: string,
+  today: string
 ) {
-  const startMonth = toTimezonedDayjs(startOfMonthDateInTimezone(new Date(), timezone), timezone)
-  const endMonth = startMonth.add(11, 'month').endOf('month')
-  const startDay = toTimezonedDayjs(startOfDayDateInTimezone(new Date(), timezone), timezone)
-  const endDay = startDay.add(89, 'day').endOf('day')
+  const startMonth = today.slice(0, 7) + '-01'
+  const endMonth = shiftCalendarDate(shiftCalendarDate(startMonth, 12, 'month'), -1, 'day')
   const monthlyTrendMap = new Map<string, number>()
   const upcomingMap = new Map<string, { count: number; amount: number }>()
 
   for (let index = 0; index < 12; index += 1) {
-    monthlyTrendMap.set(startMonth.add(index, 'month').format('YYYY-MM'), 0)
+    monthlyTrendMap.set(shiftCalendarDate(startMonth, index, 'month').slice(0, 7), 0)
   }
 
   for (let index = 0; index < 90; index += 1) {
-    upcomingMap.set(startDay.add(index, 'day').format('YYYY-MM-DD'), { count: 0, amount: 0 })
+    upcomingMap.set(shiftCalendarDate(today, index, 'day'), { count: 0, amount: 0 })
   }
 
   const projectedEvents = projectRenewalEvents(subscriptions, {
-    start: startMonth.toDate(),
-    end: endDay.isAfter(endMonth) ? endDay.toDate() : endMonth.toDate(),
+    start: startMonth,
+    end: endMonth,
     statuses: ['active', 'expired'],
     timezone
   })
 
   for (const event of projectedEvents) {
     const convertedAmount = convertAmount(event.amount, event.currency, baseCurrency, rates.baseCurrency, rates.rates)
-    const key = monthKeyInTimezone(event.date, timezone)
+    const dayKey = formatDateInTimezone(event.date, timezone)
+    const key = dayKey.slice(0, 7)
     monthlyTrendMap.set(key, (monthlyTrendMap.get(key) ?? 0) + convertedAmount)
 
-    if (!startDay.isAfter(event.date) && !toTimezonedDayjs(event.date, timezone).isAfter(endDay)) {
-      const dayKey = formatDateInTimezone(event.date, timezone)
-      const current = upcomingMap.get(dayKey) ?? { count: 0, amount: 0 }
+    const current = upcomingMap.get(dayKey)
+    if (current) {
       current.count += 1
       current.amount += convertedAmount
-      upcomingMap.set(dayKey, current)
     }
   }
 
@@ -168,11 +167,6 @@ async function buildStatisticsState() {
     getResolvedAppLocale()
   ])
   const tags = appSettings.enableTagBudgets ? await prisma.tag.findMany() : []
-
-  const timezone = appSettings.timezone
-  const today = toTimezonedDayjs(new Date(), timezone)
-  const next7 = today.add(7, 'day')
-  const next30 = today.add(30, 'day')
 
   const baseCurrency = appSettings.baseCurrency
   const rates = await ensureExchangeRates(baseCurrency)
@@ -255,24 +249,6 @@ async function buildStatisticsState() {
     }
   }
 
-  const { monthlyTrend, upcomingByDay } = buildProjectedSeries(projectedSubscriptions, baseCurrency, rates, timezone)
-
-  const upcomingRenewals = projectedSubscriptions
-    .filter((subscription: StatisticsSubscription) => {
-      const renewalDate = toTimezonedDayjs(subscription.nextRenewalDate, timezone)
-      return (renewalDate.isAfter(today) || renewalDate.isSame(today, 'day')) && renewalDate.isBefore(next30)
-    })
-    .sort((a: StatisticsSubscription, b: StatisticsSubscription) => a.nextRenewalDate.getTime() - b.nextRenewalDate.getTime())
-    .map((item: StatisticsSubscription) => ({
-      id: item.id,
-      name: item.name,
-      nextRenewalDate: formatDateInTimezone(item.nextRenewalDate, timezone),
-      amount: item.amount,
-      currency: item.currency,
-      convertedAmount: convertAmount(item.amount, item.currency, baseCurrency, rates.baseCurrency, rates.rates),
-      status: item.status
-    }))
-
   const tagBudgetUsage = appSettings.enableTagBudgets
     ? Object.entries(appSettings.tagBudgets)
         .flatMap<TagBudgetUsageEntry>(([tagId, budget]) => {
@@ -329,9 +305,8 @@ async function buildStatisticsState() {
     baseCurrency,
     monthlyEstimatedBase: Number(monthlyEstimatedBase.toFixed(2)),
     yearlyEstimatedBase: Number(yearlyEstimatedBase.toFixed(2)),
-    monthlyTrend,
-    upcomingByDay,
-    upcomingRenewals,
+    projectedSubscriptions,
+    rates,
     budgetSummary,
     tagBudgetUsage,
     tagBudgetSummary,
@@ -362,22 +337,38 @@ async function buildStatisticsState() {
     topSubscriptionsByMonthlyCost: topSubscriptionsByMonthlyCost
       .sort((a, b) => b.monthlyAmountBase - a.monthlyAmountBase || a.name.localeCompare(b.name, 'zh-CN'))
       .slice(0, 10),
-    activeSubscriptionCount: activeSubscriptions.length,
-    upcoming7DaysCount: projectedSubscriptions.filter((item: StatisticsSubscription) => {
-      const renewalDate = toTimezonedDayjs(item.nextRenewalDate, timezone)
-      return (renewalDate.isAfter(today) || renewalDate.isSame(today, 'day')) && renewalDate.isBefore(next7)
-    }).length,
-    upcoming30DaysCount: upcomingRenewals.length
+    activeSubscriptionCount: activeSubscriptions.length
   }
 }
 
 export async function getOverviewStatistics() {
   const state = await buildStatisticsState()
+  const { projectedSubscriptions, baseCurrency, rates } = state
+  const timezone = state.appSettings.timezone
+  const today = formatDateInTimezone(new Date(), timezone)
+  const { monthlyTrend, upcomingByDay } = buildProjectedSeries(projectedSubscriptions, baseCurrency, rates, timezone, today)
+  // Both windows include today and end at the start of the next local day
+  // after the last included date, regardless of when the dashboard was opened.
+  const next7 = shiftCalendarDate(today, 7, 'day')
+  const next30 = shiftCalendarDate(today, 30, 'day')
+  const upcomingRenewals = projectedSubscriptions
+    .map(item => ({ item, day: formatDateInTimezone(item.nextRenewalDate, timezone) }))
+    .filter(({ day }) => day >= today && day < next30)
+    .sort((a, b) => a.item.nextRenewalDate.getTime() - b.item.nextRenewalDate.getTime())
+    .map(({ item, day }) => ({
+      id: item.id,
+      name: item.name,
+      nextRenewalDate: day,
+      amount: item.amount,
+      currency: item.currency,
+      convertedAmount: convertAmount(item.amount, item.currency, baseCurrency, rates.baseCurrency, rates.rates),
+      status: item.status
+    }))
 
   return {
     activeSubscriptions: state.activeSubscriptionCount,
-    upcoming7Days: state.upcoming7DaysCount,
-    upcoming30Days: state.upcoming30DaysCount,
+    upcoming7Days: upcomingRenewals.filter(item => item.nextRenewalDate < next7).length,
+    upcoming30Days: upcomingRenewals.length,
     monthlyEstimatedBase: state.monthlyEstimatedBase,
     yearlyEstimatedBase: state.yearlyEstimatedBase,
     monthlyBudgetBase: state.appSettings.monthlyBudgetBase,
@@ -387,18 +378,18 @@ export async function getOverviewStatistics() {
     budgetSummary: state.budgetSummary,
     tagBudgetSummary: state.appSettings.enableTagBudgets ? state.tagBudgetSummary : null,
     tagSpend: state.tagSpend,
-    monthlyTrend: state.monthlyTrend,
+    monthlyTrend,
     monthlyTrendMeta: {
       mode: 'projected' as const,
       months: 12
     },
     statusDistribution: state.statusDistribution,
     renewalModeDistribution: state.renewalModeDistribution,
-    upcomingByDay: state.upcomingByDay,
+    upcomingByDay,
     currencyDistribution: state.currencyDistribution,
     topSubscriptionsByMonthlyCost: state.topSubscriptionsByMonthlyCost,
     tagBudgetUsage: state.appSettings.enableTagBudgets ? state.tagBudgetUsage : [],
-    upcomingRenewals: state.upcomingRenewals
+    upcomingRenewals
   }
 }
 

@@ -128,11 +128,8 @@ vi.mock('../../src/utils/money', () => ({
   convertAmount: vi.fn((amount: number) => amount)
 }))
 
-vi.mock('../../src/services/projected-renewal.service', () => ({
-  projectRenewalEvents: vi.fn(() => [])
-}))
-
-import { getOverviewStatistics } from '../../src/services/statistics.service'
+import { getBudgetStatistics, getOverviewStatistics } from '../../src/services/statistics.service'
+import * as projections from '../../src/services/projected-renewal.service'
 
 function createSubscription(id: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -164,6 +161,43 @@ describe('statistics service', () => {
     findManyTagsMock.mockReset()
     findManySubscriptionsMock.mockReset()
     findManyTagsMock.mockResolvedValue([])
+  })
+
+  it('counts exactly seven and thirty local dates including today, independent of the hour', async () => {
+    vi.useFakeTimers()
+    try {
+      const midnight = Date.parse('2026-02-01T00:00:00+08:00')
+      findManySubscriptionsMock.mockResolvedValue([-1, 0, 6, 7, 29, 30].map(offset => createSubscription(String(offset), {
+        nextRenewalDate: new Date(midnight + offset * 86400000), billingIntervalUnit: 'year'
+      })))
+      for (const hour of [0, 12, 23]) {
+        vi.setSystemTime(midnight + hour * 3600000)
+        const result = await getOverviewStatistics()
+        expect(result.upcoming7Days).toBe(2)
+        expect(result.upcoming30Days).toBe(4)
+        expect(result.upcomingRenewals.map(item => item.id)).toEqual(['0', '6', '7', '29'])
+        expect(result.upcomingByDay).toHaveLength(90)
+        expect(result.upcomingByDay[0]).toMatchObject({ date: '2026-02-01', count: 1 })
+        expect(result.upcomingByDay.at(-1)?.date).toBe('2026-05-01')
+        expect(result.monthlyTrend).toHaveLength(12)
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('uses identical budget totals without projecting a year of events for a budget request', async () => {
+    findManySubscriptionsMock.mockResolvedValue([createSubscription('daily', { billingIntervalUnit: 'day' })])
+    const overview = await getOverviewStatistics()
+    const project = vi.spyOn(projections, 'projectRenewalEvents')
+    try {
+      const budgets = await getBudgetStatistics()
+      expect(budgets.budgetSummary).toEqual(overview.budgetSummary)
+      expect(budgets.tagBudgetUsage).toEqual(overview.tagBudgetUsage)
+      expect(project).not.toHaveBeenCalled()
+    } finally {
+      project.mockRestore()
+    }
   })
 
   it('keeps legacy zero and reversed intervals out of monthly estimates', async () => {
