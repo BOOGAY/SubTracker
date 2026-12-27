@@ -1,5 +1,6 @@
 <template>
-  <n-modal :show="show" preset="card" :title="t('imports.wallos.title')" style="width: min(1080px, calc(100vw - 24px))" @update:show="handleShowUpdate">
+  <n-modal :show="show" preset="card" :title="t('imports.wallos.title')" style="width: min(1080px, calc(100vw - 24px))"
+    :closable="!committing" :mask-closable="!committing" :close-on-esc="!committing" @update:show="handleShowUpdate">
     <n-space vertical :size="16" style="width: 100%">
       <n-alert type="info" :show-icon="false">
         {{ t('imports.wallos.description') }}
@@ -7,9 +8,9 @@
 
       <n-space align="center" wrap>
         <input ref="fileInputRef" type="file" accept=".json,.db,.sqlite,.sqlite3,.zip,application/octet-stream,application/json,application/zip" class="hidden-input" @change="handleFileChange" />
-        <n-button @click="pickFile">{{ t('imports.wallos.pickFile') }}</n-button>
+        <n-button :disabled="committing" @click="pickFile">{{ t('imports.wallos.pickFile') }}</n-button>
         <span class="file-name">{{ selectedFileName || t('common.placeholders.noFileSelected') }}</span>
-        <n-button type="primary" :disabled="!selectedFile" :loading="inspecting" @click="inspectFile">{{ t('imports.wallos.preview') }}</n-button>
+        <n-button type="primary" :disabled="!selectedFile || committing || inspecting" :loading="inspecting" @click="inspectFile">{{ t('imports.wallos.preview') }}</n-button>
       </n-space>
 
       <n-alert v-if="showJsonImportWarning" type="warning" :show-icon="false">
@@ -20,6 +21,7 @@
         <span class="advanced-label">{{ t('imports.wallos.sourceTimezoneLabel') }}</span>
         <n-select
           v-model:value="wallosSourceTimezone"
+          :disabled="committing"
           :options="timeZoneOptions"
           filterable
           style="max-width: 360px"
@@ -62,7 +64,7 @@
         </n-card>
 
         <n-card :title="t('imports.wallos.subscriptionPreviewTitle')" size="small">
-          <n-data-table :columns="subscriptionColumns" :data="preview.subscriptionsPreview" :pagination="{ pageSize: 8 }" />
+          <n-data-table :columns="subscriptionColumns" :data="preview.subscriptionsPreview" :scroll-x="940" :pagination="{ pageSize: 8 }" />
         </n-card>
 
         <n-card :title="t('imports.wallos.warningTitle')" size="small">
@@ -82,8 +84,8 @@
       </template>
 
       <n-space justify="end">
-        <n-button @click="close">{{ t('common.actions.cancel') }}</n-button>
-        <n-button type="primary" :disabled="!preview" :loading="committing" @click="commitImport">
+        <n-button :disabled="committing" @click="close">{{ t('common.actions.cancel') }}</n-button>
+        <n-button type="primary" :disabled="!canCommit" :loading="committing" @click="commitImport">
           {{ t('imports.wallos.confirmImport') }}
         </n-button>
       </n-space>
@@ -92,8 +94,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, ref } from 'vue'
+import { computed, h, onBeforeUnmount, ref, watch } from 'vue'
 import { useWindowSize } from '@vueuse/core'
+import { useQueryClient } from '@tanstack/vue-query'
 import { NAlert, NButton, NCard, NDataTable, NEmpty, NGrid, NGridItem, NModal, NSelect, NSpace, NTag } from 'naive-ui'
 import { t } from '@/locales'
 import { api } from '@/composables/api'
@@ -117,14 +120,33 @@ const emit = defineEmits<{
 
 const { width } = useWindowSize()
 const message = useLocalizedMessage()
+const queryClient = useQueryClient()
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const selectedFile = ref<File | null>(null)
-const selectedFileName = ref('')
+const selectedFileName = computed(() => selectedFile.value?.name ?? '')
 const preview = ref<WallosImportInspectResult | null>(null)
 const inspecting = ref(false)
 const committing = ref(false)
 const warningsExpanded = ref(false)
 const wallosSourceTimezone = ref(normalizeAppTimezone(props.appTimezone))
+const canCommit = computed(() => props.show && !inspecting.value && !committing.value &&
+  !!preview.value && preview.value.summary.supportedSubscriptions > 0)
+let revision = 0
+
+function invalidatePreview() {
+  revision += 1
+  preview.value = null
+  warningsExpanded.value = false
+  inspecting.value = false
+}
+
+watch([selectedFile, wallosSourceTimezone], invalidatePreview, { flush: 'sync' })
+watch(() => props.show, visible => {
+  invalidatePreview()
+  selectedFile.value = null
+  if (visible) wallosSourceTimezone.value = normalizeAppTimezone(props.appTimezone)
+}, { flush: 'sync' })
+onBeforeUnmount(invalidatePreview)
 const jsonImportWarningMessage = computed(() => getJsonImportWarningMessage())
 
 const summaryCols = computed(() => (width.value < 700 ? 2 : 4))
@@ -197,41 +219,51 @@ function pickFile() {
 }
 
 function handleFileChange(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0]
-  selectedFile.value = file ?? null
-  selectedFileName.value = file?.name ?? ''
-  preview.value = null
-  warningsExpanded.value = false
+  const input = event.target as HTMLInputElement
+  if (!committing.value) selectedFile.value = input.files?.[0] ?? null
+  input.value = ''
 }
 
 async function inspectFile() {
-  if (!selectedFile.value) return
-
+  const file = selectedFile.value
+  if (!file || inspecting.value || committing.value || !props.show) return
+  const sourceTimezone = wallosSourceTimezone.value
+  invalidatePreview()
+  const current = revision
   inspecting.value = true
   try {
-    const base64 = await readFileAsBase64(selectedFile.value)
-    preview.value = await api.inspectWallosImport({
-      filename: selectedFile.value.name,
-      contentType: selectedFile.value.type || 'application/octet-stream',
+    const base64 = await readFileAsBase64(file)
+    if (revision !== current) return
+    const result = await api.inspectWallosImport({
+      filename: file.name,
+      contentType: file.type || 'application/octet-stream',
       base64,
-      sourceTimezone: wallosSourceTimezone.value
+      sourceTimezone
     })
-    warningsExpanded.value = false
+    if (revision !== current) return
+    preview.value = result
     message.success(t('imports.wallos.previewGenerated'))
   } catch (error) {
-    preview.value = null
+    if (revision !== current) return
     message.error(error instanceof Error ? error.message : t('imports.wallos.previewFailed'))
   } finally {
-    inspecting.value = false
+    if (revision === current) inspecting.value = false
   }
 }
 
 async function commitImport() {
-  if (!preview.value) return
+  if (!canCommit.value || !preview.value) return
 
   committing.value = true
   try {
     const result = await api.commitWallosImport(preview.value.importToken)
+    invalidatePreview()
+    // Navigation can unmount this dialog while the server commits. Refresh
+    // consumers of imported data even when the parent no longer receives events.
+    for (const name of ['subscriptions', 'tags', 'statistics-overview', 'statistics-budgets', 'calendar-events']) {
+      const queryKey = [name]
+      void queryClient.cancelQueries({ queryKey }).then(() => queryClient.invalidateQueries({ queryKey }))
+    }
     message.success(
       t('imports.wallos.importCompleted', {
         subscriptions: result.importedSubscriptions,
@@ -240,7 +272,6 @@ async function commitImport() {
       })
     )
     emit('imported')
-    close()
   } catch (error) {
     message.error(error instanceof Error ? error.message : t('imports.wallos.importFailed'))
   } finally {
@@ -249,16 +280,13 @@ async function commitImport() {
 }
 
 function close() {
+  if (committing.value) return
+  invalidatePreview()
   emit('close')
 }
 
 function handleShowUpdate(value: boolean) {
-  if (!value) {
-    emit('close')
-    return
-  }
-
-  wallosSourceTimezone.value = normalizeAppTimezone(props.appTimezone)
+  if (!value) close()
 }
 
 function readFileAsBase64(file: File) {

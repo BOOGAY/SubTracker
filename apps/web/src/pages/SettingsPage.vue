@@ -748,7 +748,7 @@
       :base-currency="settingsForm.baseCurrency"
       :app-timezone="settingsForm.timezone"
       @close="showWallosImportModal = false"
-      @imported="handleWallosImported"
+      @imported="showWallosImportModal = false"
     />
 
     <apprise-targets-modal
@@ -1887,12 +1887,6 @@ function handleSubtrackerBackupImported(result: { mode: 'replace' | 'append'; re
         ? t('settings.messages.backupAppendedWithSettings')
         : t('settings.messages.backupAppended')
   )
-}
-
-function handleWallosImported() {
-  refreshAppQueries()
-  showWallosImportModal.value = false
-  message.success(t('settings.messages.wallosImported'))
 }
 
 async function saveWebhook() {

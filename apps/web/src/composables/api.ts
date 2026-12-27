@@ -427,7 +427,7 @@ export const api = {
   },
 
   async commitWallosImport(importToken: string) {
-    return postOnce<WallosImportCommitResult>('/import/wallos/commit', { importToken })
+    return postOnce<WallosImportCommitResult>('/import/wallos/commit', { importToken }, { timeout: 120000 })
   },
 
   async inspectSubtrackerBackup(payload: { filename: string; contentType: string; base64: string }) {

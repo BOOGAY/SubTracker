@@ -87,6 +87,12 @@ Default credentials:
 - **Login and session controls**: support remember-me sessions, default-password change reminders, and rate limiting after repeated login failures.
 - **Interface**: support Simplified Chinese and English, light, dark, and system themes, with a sticky desktop sidebar and independently scrollable content.
 
+## Importing from Wallos
+
+Select a file and the source timezone, then generate a preview. Changing either selection clears the preview. Each preview can be committed once within 15 minutes. If the database rolls back, you can retry the same preview until it expires. Starting a fresh import of the same file can create duplicate subscriptions.
+
+Tags, subscriptions, tag links and list order commit together. A shared ZIP logo is saved once per import. If an import fails, SubTracker tries to remove its new files. A crash or file lock can leave unused logos in the library.
+
 ## Restoring a native ZIP backup
 
 Keep the ZIP private. It can contain notification and AI provider credentials. Preview checks the manifest, notification plans, record references and local logo files before issuing a restore token. Older v1 archives without independent plans are supported.

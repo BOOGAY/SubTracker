@@ -1454,6 +1454,7 @@ Hard requirements:
       imports: {
         wallosInspectFailed: 'Wallos inspect failed',
         wallosCommitFailed: 'Wallos import failed',
+        wallosCleanupFailed: 'Wallos import failed. Some new logos could not be removed. Check your local logo library.',
         subtrackerBackupInspectFailed: 'SubTracker backup inspect failed',
         subtrackerBackupCommitFailed: 'SubTracker backup restore failed',
         subtrackerRestoreBusy: 'Another restore is in progress. Try again when it finishes.',

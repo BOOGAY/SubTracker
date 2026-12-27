@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import { createRequire } from 'node:module'
 import path from 'node:path'
+import type { Prisma } from '@prisma/client'
 import AdmZip, { type IZipEntry } from 'adm-zip'
 import initSqlJs from 'sql.js'
 import type { Database as SqlJsDatabase, SqlJsStatic } from 'sql.js'
@@ -20,9 +21,10 @@ import { DEFAULT_APP_LOCALE, getMessage } from '@subtracker/shared'
 import { prisma } from '../db'
 import { addInterval } from '../utils/date'
 import { formatDateInTimezone, normalizeAppTimezone, parseDateInTimezone } from '../utils/timezone'
-import { getAppSettings, getAppTimezone } from './settings.service'
+import { getAppSettings } from './settings.service'
 import { appendSubscriptionOrders } from './subscription-order.service'
 import { saveImportedLogoBuffer } from './logo.service'
+import { logoStorage } from './logo-storage'
 
 const REQUIRED_TABLES = ['subscriptions', 'categories', 'currencies', 'cycles', 'frequencies'] as const
 const IMPORT_TOKEN_TTL_MS = 15 * 60 * 1000
@@ -36,10 +38,17 @@ type WallosPreviewSettings = {
   timezone: string
 }
 
-const DEFAULT_WALLOS_PREVIEW_SETTINGS: WallosPreviewSettings = {
-  defaultNotifyDays: 3,
-  baseCurrency: 'CNY',
-  timezone: DEFAULT_TIMEZONE
+async function previewSettings(options?: { defaultNotifyDays?: number; baseCurrency?: string; sourceTimezone?: string }): Promise<WallosPreviewSettings> {
+  // The browser always submits a timezone. It must not silently reset the
+  // account's default reminder and currency to the test fixture defaults.
+  const saved = options?.defaultNotifyDays !== undefined && options.baseCurrency
+    ? { defaultNotifyDays: options.defaultNotifyDays, baseCurrency: options.baseCurrency, timezone: DEFAULT_TIMEZONE }
+    : await getAppSettings()
+  return {
+    defaultNotifyDays: options?.defaultNotifyDays ?? saved.defaultNotifyDays,
+    baseCurrency: options?.baseCurrency ?? saved.baseCurrency,
+    timezone: normalizeAppTimezone(options?.sourceTimezone ?? saved.timezone)
+  }
 }
 
 type WallosSubscriptionRow = {
@@ -79,7 +88,7 @@ type ImportCacheEntry = {
   preview: WallosImportInspectResultDto
   zipLogos: Map<string, ZipLogoAsset>
 }
-type ImportedTagRow = { id: string; name: string; sortOrder: number }
+type ImportedLogo = Awaited<ReturnType<typeof saveImportedLogoBuffer>>
 
 const previewCache = new Map<string, ImportCacheEntry>()
 const sqlJsPromise = initSqlJs({
@@ -622,7 +631,7 @@ function buildJsonDerivedWarnings(row: WallosJsonRow, locale: AppLocale = DEFAUL
 
 function buildJsonPreview(
   rows: WallosJsonRow[],
-  settings: { defaultNotifyDays: number; baseCurrency: string; timezone: string },
+  settings: WallosPreviewSettings,
   sourceTimezone: string,
   locale: AppLocale = DEFAULT_APP_LOCALE
 ): Omit<WallosImportInspectResultDto, 'importToken'> {
@@ -707,7 +716,7 @@ function mapJsonAutoRenew(row: WallosJsonRow) {
 
 function buildDbPreview(
   rows: WallosSubscriptionRow[],
-  settings: { defaultNotifyDays: number; baseCurrency: string; timezone: string },
+  settings: WallosPreviewSettings,
   globalNotifyDays: number,
   fileType: ImportFileType,
   zipLogos = new Map<string, ZipLogoAsset>(),
@@ -831,14 +840,7 @@ async function buildDbPreviewFromBuffer(
     locale?: AppLocale
   }
 ) {
-  const settings: WallosPreviewSettings =
-    options?.defaultNotifyDays !== undefined || options?.baseCurrency || options?.sourceTimezone
-      ? {
-          defaultNotifyDays: options?.defaultNotifyDays ?? DEFAULT_WALLOS_PREVIEW_SETTINGS.defaultNotifyDays,
-          baseCurrency: options?.baseCurrency ?? DEFAULT_WALLOS_PREVIEW_SETTINGS.baseCurrency,
-          timezone: normalizeAppTimezone(options?.sourceTimezone ?? DEFAULT_WALLOS_PREVIEW_SETTINGS.timezone)
-        }
-      : await getAppSettings()
+  const settings = await previewSettings(options)
 
   const db = await openDatabase(buffer)
 
@@ -853,7 +855,9 @@ async function buildDbPreviewFromBuffer(
       )
     }
 
-    const globalNotifyRow = queryRows<{ days: number | null }>(db, 'SELECT days FROM notification_settings LIMIT 1')[0]
+    const globalNotifyRow = tables.has('notification_settings')
+      ? queryRows<{ days: number | null }>(db, 'SELECT days FROM notification_settings LIMIT 1')[0]
+      : undefined
     const globalNotifyDays = globalNotifyRow?.days ?? settings.defaultNotifyDays ?? 3
     const subscriptionColumns = extractTableColumnNames(db, 'subscriptions')
     const selectSubscriptionColumn = (columnName: string, fallbackSql = 'NULL') =>
@@ -921,14 +925,7 @@ async function inspectJsonImport(buffer: Buffer, options?: { defaultNotifyDays?:
     throw new Error(getMessage(options?.locale ?? DEFAULT_APP_LOCALE, 'api.errors.imports.wallosJsonMustBeArray'))
   }
 
-  const settings: WallosPreviewSettings =
-    options?.defaultNotifyDays !== undefined || options?.baseCurrency || options?.sourceTimezone
-      ? {
-          defaultNotifyDays: options?.defaultNotifyDays ?? DEFAULT_WALLOS_PREVIEW_SETTINGS.defaultNotifyDays,
-          baseCurrency: options?.baseCurrency ?? DEFAULT_WALLOS_PREVIEW_SETTINGS.baseCurrency,
-          timezone: normalizeAppTimezone(options?.sourceTimezone ?? DEFAULT_WALLOS_PREVIEW_SETTINGS.timezone)
-        }
-      : await getAppSettings()
+  const settings = await previewSettings(options)
   const sourceTimezone = normalizeAppTimezone(options?.sourceTimezone ?? settings.timezone)
   return {
     preview: buildJsonPreview(parsed as WallosJsonRow[], settings, sourceTimezone, options?.locale),
@@ -996,95 +993,65 @@ export async function commitWallosImport(
     throw new Error(getMessage(locale, 'api.errors.imports.importTokenInvalid'))
   }
 
-  const preview = entry.preview
-  const zipLogos = entry.zipLogos
+  // Reserve the token synchronously so a second click cannot submit it twice.
   previewCache.delete(input.importToken)
-  const appTimezone = await getAppTimezone()
-
-  const existingTags = await prisma.tag.findMany({
-    where: {
-      name: {
-        in: preview.usedTags.map((item) => item.name)
+  const batch = Symbol('wallos')
+  const staged = new Map<string, ImportedLogo>()
+  let result: WallosImportCommitResultDto
+  try {
+    // Stage each shared image once, outside the database write lock.
+    for (const item of entry.preview.subscriptionsPreview) {
+      if (!item.logoRef) continue
+      const key = normalizeZipLogoName(item.logoRef)
+      const asset = entry.zipLogos.get(key)
+      if (asset && !staged.has(key)) {
+        staged.set(key, await saveImportedLogoBuffer(asset.buffer, asset.contentType, 'wallos-zip', locale, batch))
       }
     }
-  })
+    result = await prisma.$transaction(
+      tx => importWallosRows(tx, entry.preview, staged),
+      { timeout: 60000 }
+    )
+  } catch (error) {
+    const removed = await logoStorage.discard(batch)
+    if (entry.expiresAt > Date.now()) previewCache.set(input.importToken, entry)
+    if (!removed) throw new Error(getMessage(locale, 'api.errors.imports.wallosCleanupFailed'))
+    throw new Error(getMessage(locale, 'api.errors.imports.wallosCommitFailed'), { cause: error })
+  }
+  logoStorage.release(batch)
+  return result
+}
 
-  const tagIdByName = new Map<string, string>(existingTags.map((item: ImportedTagRow) => [item.name, item.id]))
-  let importedTags = 0
-  let importedSubscriptions = 0
-  let importedLogos = 0
-
-  const missingTags = preview.usedTags.filter((tag) => !tagIdByName.has(tag.name))
-  if (missingTags.length > 0) {
-    await prisma.tag.createMany({
-      data: missingTags.map((tag) => ({
+async function importWallosRows(
+  tx: Prisma.TransactionClient,
+  preview: WallosImportInspectResultDto,
+  staged: ReadonlyMap<string, ImportedLogo>
+): Promise<WallosImportCommitResultDto> {
+  const { timezone } = await getAppSettings(tx)
+  const where = { name: { in: preview.usedTags.map(tag => tag.name) } }
+  const tags = await tx.tag.findMany({ where })
+  const tagIds = new Map(tags.map(tag => [tag.name, tag.id]))
+  const missing = preview.usedTags.filter(tag => !tagIds.has(tag.name))
+  if (missing.length) {
+    await tx.tag.createMany({
+      data: missing.map(tag => ({
         name: tag.name,
         color: getImportedTagColor(tag.name),
         sortOrder: tag.sortOrder
       }))
     })
-    importedTags = missingTags.length
-
-    const refreshedTags = await prisma.tag.findMany({
-      where: {
-        name: {
-          in: preview.usedTags.map((item: WallosImportTagDto) => item.name)
-        }
-      }
-    })
-    tagIdByName.clear()
-    refreshedTags.forEach((tag: ImportedTagRow) => {
-      tagIdByName.set(tag.name, tag.id)
-    })
+    for (const tag of await tx.tag.findMany({ where })) tagIds.set(tag.name, tag.id)
   }
 
-  const createdSubscriptionIds: string[] = []
-  const subscriptionRows: Array<{
-    id: string
-    name: string
-    description: string
-    amount: number
-    currency: string
-    billingIntervalCount: number
-    billingIntervalUnit: BillingIntervalUnit
-    autoRenew: boolean
-    startDate: Date
-    nextRenewalDate: Date
-    notifyDaysBefore: number
-    webhookEnabled: boolean
-    notes: string
-    websiteUrl: string | null
-    logoUrl: string | null
-    logoSource: string | null
-    logoFetchedAt: Date | null
-    status: SubscriptionStatus
-  }> = []
-  const subscriptionTagRows: Array<{ subscriptionId: string; tagId: string }> = []
-
+  const rows: Prisma.SubscriptionCreateManyInput[] = []
+  const links: Prisma.SubscriptionTagCreateManyInput[] = []
+  const ids: string[] = []
   for (const item of preview.subscriptionsPreview) {
-    const tagIds = item.tagNames
-      .map((name) => tagIdByName.get(name))
-      .filter((value): value is string => Boolean(value))
-
-    let logoUrl: string | null = null
-    let logoSource: string | null = null
-    let logoFetchedAt: Date | null = null
-
-    if (item.logoRef) {
-      const asset = zipLogos.get(normalizeZipLogoName(item.logoRef))
-      if (asset) {
-        const imported = await saveImportedLogoBuffer(asset.buffer, asset.contentType, 'wallos-zip', locale)
-        logoUrl = imported.logoUrl
-        logoSource = imported.logoSource
-        logoFetchedAt = new Date()
-        importedLogos += 1
-      }
-    }
-
-    const subscriptionId = createImportId()
-    createdSubscriptionIds.push(subscriptionId)
-    subscriptionRows.push({
-      id: subscriptionId,
+    const logo = item.logoRef ? staged.get(normalizeZipLogoName(item.logoRef)) : undefined
+    const id = createImportId()
+    ids.push(id)
+    rows.push({
+      id,
       name: item.name,
       description: item.description,
       amount: item.amount,
@@ -1092,45 +1059,32 @@ export async function commitWallosImport(
       billingIntervalCount: item.billingIntervalCount,
       billingIntervalUnit: item.billingIntervalUnit,
       autoRenew: item.autoRenew,
-      startDate: parseDateInTimezone(item.startDate, appTimezone),
-      nextRenewalDate: parseDateInTimezone(item.nextRenewalDate, appTimezone),
+      startDate: parseDateInTimezone(item.startDate, timezone),
+      nextRenewalDate: parseDateInTimezone(item.nextRenewalDate, timezone),
       notifyDaysBefore: item.notifyDaysBefore,
       webhookEnabled: item.webhookEnabled,
       notes: item.notes,
       websiteUrl: item.websiteUrl ?? null,
-      logoUrl,
-      logoSource,
-      logoFetchedAt,
+      logoUrl: logo?.logoUrl ?? null,
+      logoSource: logo?.logoSource ?? null,
+      logoFetchedAt: logo ? new Date() : null,
       status: item.status
     })
-    tagIds.forEach((tagId) => {
-      subscriptionTagRows.push({
-        subscriptionId,
-        tagId
-      })
-    })
-    importedSubscriptions += 1
+    for (const name of item.tagNames) {
+      const tagId = tagIds.get(name)
+      if (!tagId) throw new Error('Missing imported tag')
+      links.push({ subscriptionId: id, tagId })
+    }
   }
-
-  if (subscriptionRows.length > 0) {
-    await prisma.subscription.createMany({
-      data: subscriptionRows
-    })
-  }
-
-  if (subscriptionTagRows.length > 0) {
-    await prisma.subscriptionTag.createMany({
-      data: subscriptionTagRows
-    })
-  }
-
-  await appendSubscriptionOrders(createdSubscriptionIds)
+  if (rows.length) await tx.subscription.createMany({ data: rows })
+  if (links.length) await tx.subscriptionTag.createMany({ data: links })
+  await appendSubscriptionOrders(ids, tx)
 
   return {
-    importedTags,
-    importedSubscriptions,
+    importedTags: missing.length,
+    importedSubscriptions: rows.length,
     skippedSubscriptions: preview.summary.skippedSubscriptions,
-    importedLogos,
+    importedLogos: staged.size,
     warnings: preview.warnings
   }
 }

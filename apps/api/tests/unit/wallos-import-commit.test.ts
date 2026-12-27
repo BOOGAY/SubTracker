@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const { prismaMock, appendSubscriptionOrdersMock, appendSubscriptionOrderMock, replaceSubscriptionTagsMock, saveImportedLogoBufferMock } =
   vi.hoisted(() => ({
     prismaMock: {
+      $transaction: vi.fn(),
       tag: {
         findMany: vi.fn(),
         createMany: vi.fn()
@@ -27,7 +28,8 @@ vi.mock('../../src/db', () => ({
 vi.mock('../../src/services/settings.service', () => ({
   getAppSettings: vi.fn(async () => ({
     defaultNotifyDays: 3,
-    baseCurrency: 'CNY'
+    baseCurrency: 'CNY',
+    timezone: 'Asia/Shanghai'
   })),
   getAppTimezone: vi.fn(async () => 'Asia/Shanghai')
 }))
@@ -55,6 +57,7 @@ describe('commitWallosImport', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-04-25T00:00:00.000Z'))
+    prismaMock.$transaction.mockImplementation(fn => fn(prismaMock))
     prismaMock.tag.findMany.mockReset()
     prismaMock.tag.createMany.mockReset()
     prismaMock.subscription.createMany.mockReset()
@@ -136,7 +139,8 @@ describe('commitWallosImport', () => {
       ]
     })
     expect(appendSubscriptionOrdersMock).toHaveBeenCalledTimes(1)
-    expect(appendSubscriptionOrdersMock).toHaveBeenCalledWith(createdIds)
+    expect(appendSubscriptionOrdersMock).toHaveBeenCalledWith(createdIds, prismaMock)
+    expect(prismaMock.$transaction).toHaveBeenCalledTimes(1)
     expect(appendSubscriptionOrderMock).not.toHaveBeenCalled()
     expect(replaceSubscriptionTagsMock).not.toHaveBeenCalled()
     expect(result).toMatchObject({

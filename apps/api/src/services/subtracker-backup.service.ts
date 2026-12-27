@@ -638,7 +638,7 @@ export async function commitSubtrackerBackup(
     return result
   } finally {
     try {
-      if (!committed) await removeLogoFiles(Array.from(staged.values(), file => path.basename(file.logoUrl)))
+      if (!committed) await logoStorage.discard(batch)
     } finally {
       logoStorage.release(batch)
       restoring = false

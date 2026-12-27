@@ -15,6 +15,20 @@ export function createLogoStorage(dir: string) {
         if (owner === batch) pending.delete(filename)
       }
     },
+    async discard(batch: symbol) {
+      let clean = true
+      for (const [filename, owner] of pending) {
+        if (owner !== batch) continue
+        try {
+          await unlink(path.join(dir, filename))
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') clean = false
+        } finally {
+          pending.delete(filename)
+        }
+      }
+      return clean
+    },
     async write(filename: string, buffer: Buffer, batch?: symbol) {
       await mkdir(dir, { recursive: true })
       const file = path.join(dir, filename)
@@ -31,7 +45,15 @@ export function createLogoStorage(dir: string) {
           await handle.close()
         }
       } catch (error) {
-        if (created) await unlink(file).catch(() => {})
+        if (created) {
+          try {
+            await unlink(file)
+          } catch (cleanupError) {
+            // Keep a partial file reserved so the owning import can retry
+            // cleanup instead of exposing it in the logo library.
+            if (batch && (cleanupError as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+          }
+        }
         pending.delete(filename)
         throw error
       }

@@ -23,20 +23,11 @@ export async function appendSubscriptionOrder(id: string) {
   }
 }
 
-export async function appendSubscriptionOrders(ids: string[]) {
-  const current = await getSubscriptionOrder()
-  let changed = false
-
-  for (const id of uniqueIds(ids)) {
-    if (!current.includes(id)) {
-      current.push(id)
-      changed = true
-    }
-  }
-
-  if (changed) {
-    await setSubscriptionOrder(current)
-  }
+export async function appendSubscriptionOrders(ids: string[], db?: Prisma.TransactionClient) {
+  if (!ids.length) return
+  const current = await getSubscriptionOrder(db)
+  const next = uniqueIds([...current, ...ids])
+  if (next.length !== current.length) await setSubscriptionOrder(next, db)
 }
 
 export async function removeSubscriptionOrder(id: string) {

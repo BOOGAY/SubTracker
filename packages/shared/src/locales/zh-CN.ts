@@ -1452,6 +1452,7 @@ export default {
       imports: {
         wallosInspectFailed: 'Wallos 预览失败',
         wallosCommitFailed: 'Wallos 导入失败',
+        wallosCleanupFailed: 'Wallos 导入失败，部分新图标未能删除，请检查本地图标库',
         subtrackerBackupInspectFailed: 'SubTracker 备份预览失败',
         subtrackerBackupCommitFailed: 'SubTracker 备份恢复失败',
         subtrackerRestoreBusy: '另一次备份恢复正在进行，请稍后重试',
