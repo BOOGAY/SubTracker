@@ -608,6 +608,7 @@ export default {
       title: '订阅日历',
       subtitle: '查看订阅日期分布，支持月视图和列表视图'
     },
+    navigation: { previous: '上个月', today: '今天', next: '下个月' },
     cards: {
       currentMonth: '当前月份',
       currentMonthSuffix: '当前正在查看的月份',

@@ -1,19 +1,17 @@
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc.js'
-import timezone from 'dayjs/plugin/timezone.js'
 import customParseFormat from 'dayjs/plugin/customParseFormat.js'
-import { getMessage } from '@subtracker/shared'
+import { businessClock, businessWallTime, getMessage } from '@subtracker/shared'
 import { getAppLocale } from '@/locales'
 
 dayjs.extend(utc)
-dayjs.extend(timezone)
 dayjs.extend(customParseFormat)
 
 export const DEFAULT_APP_TIMEZONE = 'Asia/Shanghai'
 
 function isValidTimeZone(value: string) {
   try {
-    new Intl.DateTimeFormat('en-US', { timeZone: value }).format(new Date())
+    businessClock(value)
     return true
   } catch {
     return false
@@ -55,7 +53,9 @@ export function buildTimeZoneOptions(now = new Date()) {
 }
 
 function toTimezonedDayjs(value: Date | string, timezoneValue = DEFAULT_APP_TIMEZONE) {
-  return dayjs(value).tz(normalizeAppTimezone(timezoneValue))
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return dayjs.utc(value + 'T00:00:00Z')
+  const instant = typeof value === 'string' ? Date.parse(value) : value.getTime()
+  return dayjs.utc(businessWallTime(instant, businessClock(normalizeAppTimezone(timezoneValue))))
 }
 
 export function formatDateInTimezone(value: Date | string, timezoneValue = DEFAULT_APP_TIMEZONE) {

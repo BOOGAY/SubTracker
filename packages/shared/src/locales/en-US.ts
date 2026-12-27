@@ -607,6 +607,7 @@ export default {
       title: 'Subscription calendar',
       subtitle: 'View subscription dates in calendar and list views'
     },
+    navigation: { previous: 'Previous month', today: 'Today', next: 'Next month' },
     cards: {
       currentMonth: 'Current month',
       currentMonthSuffix: 'Month currently in view',

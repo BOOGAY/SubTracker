@@ -6,12 +6,21 @@ import {
   currentBusinessDatePickerTs,
   formatDateInTimezone,
   formatDateTimeInTimezone,
+  formatMonthLabelInTimezone,
   normalizeAppTimezone,
   pickerTsToDateString,
   resolveCalendarPanelDate
 } from '@/utils/timezone'
 
 describe('timezone utils', () => {
+  it('keeps month labels for calendar days and converts real instants across the new year', () => {
+    const zone = 'America/Los_Angeles'
+    expect(formatMonthLabelInTimezone('2026-01-01', zone)).toBe('2026 年 1 月')
+    expect(formatMonthLabelInTimezone('2026-01-01T00:00:00Z', zone)).toBe('2025 年 12 月')
+    expect(formatMonthLabelInTimezone(Date.parse('2026-01-01T08:00:00Z'), zone)).toBe('2026 年 1 月')
+    expect(formatDateTimeInTimezone('2026-03-29T01:30:00Z', 'UTC')).toBe('2026-03-29 01:30:00')
+  })
+
   it('normalizes timezones and exposes full options', () => {
     expect(normalizeAppTimezone('Asia/Shanghai')).toBe('Asia/Shanghai')
     expect(normalizeAppTimezone('Mars/Olympus')).toBe(DEFAULT_APP_TIMEZONE)

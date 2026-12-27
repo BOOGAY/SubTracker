@@ -7,11 +7,20 @@ type CalendarRange = {
   end?: string
 }
 
-export function useCalendarEventsQuery(params: MaybeRefOrGetter<CalendarRange>) {
+type CalendarSettings = { timezone: string; baseCurrency: string }
+
+export function useCalendarEventsQuery(
+  params: MaybeRefOrGetter<CalendarRange>,
+  settings: MaybeRefOrGetter<CalendarSettings | undefined>
+) {
   const normalizedParams = computed(() => toValue(params))
 
   return useQuery({
-    queryKey: computed(() => ['calendar-events', normalizedParams.value]),
+    enabled: () => Boolean(toValue(settings)),
+    queryKey: computed(() => {
+      const config = toValue(settings)
+      return ['calendar-events', normalizedParams.value, config?.timezone, config?.baseCurrency]
+    }),
     queryFn: () => api.getCalendarEvents(normalizedParams.value),
     staleTime: 5_000,
     gcTime: 5 * 60_000,

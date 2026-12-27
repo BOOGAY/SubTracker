@@ -2,7 +2,7 @@ import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc.js'
 import timezone from 'dayjs/plugin/timezone.js'
 import customParseFormat from 'dayjs/plugin/customParseFormat.js'
-import { DEFAULT_TIMEZONE } from '@subtracker/shared'
+import { businessClock as clock, businessWallTime as wallTime, DEFAULT_TIMEZONE } from '@subtracker/shared'
 
 dayjs.extend(utc)
 dayjs.extend(timezone)
@@ -10,20 +10,6 @@ dayjs.extend(customParseFormat)
 
 export const DEFAULT_APP_TIMEZONE = DEFAULT_TIMEZONE
 const CALENDAR_DAY = /^\d{4}-\d{2}-\d{2}$/
-
-const clocks = new Map<string, Intl.DateTimeFormat>()
-
-function clock(zone: string) {
-  const cached = clocks.get(zone)
-  if (cached) return cached
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: zone, calendar: 'iso8601', hourCycle: 'h23',
-    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit'
-  })
-  if (clocks.size >= 64) clocks.delete(clocks.keys().next().value!)
-  clocks.set(zone, formatter)
-  return formatter
-}
 
 export function buildSupportedTimezones() {
   const supportedValuesOf = (Intl as typeof Intl & {
@@ -55,19 +41,6 @@ export function toTimezonedDayjs(value: Date | string, timezoneValue = DEFAULT_A
     return dayjs.tz(value, 'YYYY-MM-DD', zone)
   }
   return dayjs(value).tz(zone)
-}
-
-// Encode the configured clock's fields as a UTC number for calendar arithmetic
-// only. Passing a wall time through the host's Date parser loses skipped hours.
-function wallTime(instant: number, formatter: Intl.DateTimeFormat) {
-  const fields: Record<string, number> = {}
-  for (const part of formatter.formatToParts(instant)) {
-    if (part.type !== 'literal') fields[part.type] = Number(part.value)
-  }
-  const time = new Date(0)
-  time.setUTCFullYear(fields.year, fields.month - 1, fields.day)
-  time.setUTCHours(fields.hour, fields.minute, fields.second)
-  return time.getTime()
 }
 
 function calendarTime(value: Date | string, zone: string) {
