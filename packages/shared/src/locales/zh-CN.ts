@@ -1449,6 +1449,7 @@ export default {
         wallosCommitFailed: 'Wallos 导入失败',
         subtrackerBackupInspectFailed: 'SubTracker 备份预览失败',
         subtrackerBackupCommitFailed: 'SubTracker 备份恢复失败',
+        subtrackerRestoreBusy: '另一次备份恢复正在进行，请稍后重试',
         subtrackerBackupManifestInvalid: '备份 manifest 格式无效',
         subtrackerBackupInvalidFile: '不是合法的 SubTracker 备份文件',
         subtrackerBackupUnsupportedVersion: '不支持的备份版本：{version}',
@@ -1480,6 +1481,7 @@ export default {
         logoNeedsManualFill: 'Logo 文件需后续通过目录或 zip 包补齐'
       },
       subtrackerBackupWarnings: {
+        logoCleanup: '数据已恢复，部分闲置图标未能清理，请检查本地图标库',
         noLocalLogos: '该备份不包含本地 Logo 文件',
         noPaymentRecords: '该备份不包含支付记录',
         excludedSecretsAndHistory: '不会恢复登录凭据、会话密钥、Webhook 历史和汇率数据',

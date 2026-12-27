@@ -1,0 +1,203 @@
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { createTempDatabase } from './temp-database'
+import { NotificationPlanSchema, NotificationWebhookSettingsSchema, SettingsSchema } from '@subtracker/shared'
+import AdmZip from 'adm-zip'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { formatDateInTimezone } from '../../src/utils/timezone'
+import { createLogoStorage } from '../../src/services/logo-storage'
+
+const { db, directory, initialize, dispose } = createTempDatabase()
+const logos = join(directory, 'logos')
+let backup: typeof import('../../src/services/subtracker-backup.service')
+const storage = createLogoStorage(logos)
+const writes = vi.spyOn(storage, 'write')
+const targetTimezone = 'America/Los_Angeles'
+const timestamp = '2026-03-01T00:00:00.000Z'
+const plan = NotificationPlanSchema.parse({
+  id: 'plan-1', name: 'Review', currency: 'USD', intervalUnit: 'month', nextDate: '2026-03-08'
+})
+
+beforeAll(async () => {
+  await initialize()
+  vi.doMock('../../src/db', () => ({ prisma: db }))
+  vi.doMock('../../src/services/logo-storage', () => ({ logoStorage: storage }))
+  const { getLogoStorageDir } = await import('../../src/services/logo.service')
+  expect(getLogoStorageDir()).toBe(logos)
+  backup = await import('../../src/services/subtracker-backup.service')
+}, 30000)
+
+beforeEach(async () => {
+  await db.subscription.deleteMany()
+  await db.tag.deleteMany()
+  await db.setting.deleteMany()
+  await db.setting.createMany({ data: [
+    { key: 'timezone', valueJson: targetTimezone },
+    { key: 'appLocale', valueJson: 'en-US' },
+    { key: 'authCredentials', valueJson: { test: 'keep' } },
+    { key: 'authSessionSecret', valueJson: 'local-test-only' },
+    { key: 'subscriptionOrder', valueJson: ['old'] }
+  ] })
+  await db.subscription.create({ data: {
+    id: 'old', name: 'Existing', currency: 'USD', amount: 2, billingIntervalUnit: 'year',
+    startDate: timestamp, nextRenewalDate: timestamp, logoUrl: '/static/logos/old.png',
+    tags: { create: { tag: { create: { name: 'Original tag' } } } },
+    notificationPlans: { create: { ...plan, id: 'old-plan', nextDate: timestamp } },
+    paymentRecords: { create: {
+      amount: 2, currency: 'USD', baseCurrency: 'USD', convertedAmount: 2, exchangeRate: 1,
+      paidAt: timestamp, periodStart: timestamp, periodEnd: timestamp
+    } }
+  } })
+  rmSync(logos, { recursive: true, force: true })
+  mkdirSync(logos)
+  writeFileSync(join(logos, 'old.png'), 'original')
+  writes.mockClear()
+})
+
+afterAll(async () => {
+  await dispose()
+  vi.doUnmock('../../src/db')
+  vi.doUnmock('../../src/services/logo-storage')
+})
+
+function archive(plans: unknown = [plan]) {
+  const asset = (filename: string, ids: string[]) => ({
+    path: 'logos/' + filename, filename, sourceLogoUrl: '/static/logos/' + filename,
+    contentType: 'image/png', referencedBySubscriptionIds: ids
+  })
+  return {
+    app: 'SubTracker', schemaVersion: 1, scope: 'business-complete', exportedAt: timestamp,
+    data: {
+      settings: { ...SettingsSchema.parse({ timezone: 'Asia/Shanghai' }), monthlyBudgetBase: null },
+      notificationWebhook: NotificationWebhookSettingsSchema.parse({}),
+      tags: [{ id: 'tag', name: 'Imported', color: '#aaaaaa', icon: 'i', sortOrder: 0 }],
+      subscriptions: [{
+        id: 'new', name: 'New', description: '', websiteUrl: null, logoUrl: '/static/logos/new.png',
+        logoSource: 'upload', logoFetchedAt: null, status: 'active', amount: 15, currency: 'USD',
+        billingIntervalCount: 1, billingIntervalUnit: 'month', autoRenew: false, startDate: '2026-03-01',
+        nextRenewalDate: '2026-04-01', notifyDaysBefore: 3, advanceReminderRules: null, overdueReminderRules: null,
+        notificationPlans: plans, webhookEnabled: false, notes: '', tagIds: ['tag'], createdAt: timestamp, updatedAt: timestamp
+      }],
+      paymentRecords: [{
+        id: 'payment', subscriptionId: 'new', amount: 15, currency: 'USD', baseCurrency: 'USD',
+        convertedAmount: 15, exchangeRate: 1, paidAt: timestamp, periodStart: timestamp, periodEnd: timestamp, createdAt: timestamp
+      }],
+      subscriptionOrder: ['new']
+    },
+    assets: { logos: [asset('new.png', ['new']), asset('unused.png', [])] }
+  }
+}
+
+function inspect(manifest: ReturnType<typeof archive>) {
+  const zip = new AdmZip()
+  zip.addFile('manifest.json', Buffer.from(JSON.stringify(manifest)))
+  for (const logo of manifest.assets.logos) zip.addFile(logo.path, Buffer.from(logo.filename))
+  return backup.inspectSubtrackerBackupFile({
+    filename: 'restore.zip', contentType: 'application/zip', base64: zip.toBuffer().toString('base64')
+  })
+}
+
+async function restore(mode: 'replace' | 'append', manifest = archive()) {
+  const { importToken } = await inspect(manifest)
+  return backup.commitSubtrackerBackup({ importToken, mode, restoreSettings: false })
+}
+
+async function snapshot() {
+  return {
+    rows: await db.subscription.findMany({ include: { tags: true, notificationPlans: true, paymentRecords: true } }),
+    tags: await db.tag.findMany(),
+    settings: await db.setting.findMany({ orderBy: { key: 'asc' } }),
+    files: readdirSync(logos).sort().map(file => [file, readFileSync(join(logos, file), 'utf8')])
+  }
+}
+
+describe('business backup recovery against isolated SQLite and logo storage', () => {
+  it('rejects malformed plans before issuing a restore token', async () => {
+    for (const value of [{}, [null], [plan, plan], [{ ...plan, nextDate: '2026-02-30' }]]) {
+      await expect(inspect(archive(value))).rejects.toThrow()
+    }
+  })
+
+  it('retains the target calendar dates on append, including a DST transition', async () => {
+    await restore('append')
+    const row = await db.subscription.findUniqueOrThrow({ where: { id: 'new' }, include: { notificationPlans: true } })
+    expect(formatDateInTimezone(row.startDate, targetTimezone)).toBe('2026-03-01')
+    expect(formatDateInTimezone(row.nextRenewalDate, targetTimezone)).toBe('2026-04-01')
+    expect(formatDateInTimezone(row.notificationPlans[0].nextDate, targetTimezone)).toBe('2026-03-08')
+    expect((await db.setting.findUniqueOrThrow({ where: { key: 'subscriptionOrder' } })).valueJson).toEqual(['old', 'new'])
+  })
+
+  it('rolls back settings, payments, tags, plans, subscriptions and logo files on a late failure', async () => {
+    const original = await snapshot()
+    await db.$executeRawUnsafe("CREATE TRIGGER fail_restore BEFORE INSERT ON Setting WHEN NEW.key='notificationWebhook' BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+    try {
+      await expect(restore('replace')).rejects.toThrow()
+      expect(writes).toHaveBeenCalledTimes(2)
+      expect(await snapshot()).toEqual(original)
+    } finally {
+      await db.$executeRawUnsafe('DROP TRIGGER fail_restore')
+    }
+  })
+
+  it('restores shared and unused logos once each and preserves local credentials', async () => {
+    const manifest = archive()
+    Object.assign(manifest.data.settings, { authCredentials: { test: 'ignore' }, authSessionSecret: 'ignore' })
+    manifest.data.subscriptions.push({ ...manifest.data.subscriptions[0], id: 'another', notificationPlans: [] })
+    manifest.assets.logos[0].referencedBySubscriptionIds.push('another')
+    await restore('replace', manifest)
+    const result = await snapshot()
+    expect(result.settings.find(x => x.key === 'authCredentials')?.valueJson).toEqual({ test: 'keep' })
+    expect(result.settings.find(x => x.key === 'authSessionSecret')?.valueJson).toBe('local-test-only')
+    expect(result.settings.find(x => x.key === 'appLocale')?.valueJson).toBe('en-US')
+    expect(result.rows).toHaveLength(2)
+    expect(result.rows[0].logoUrl).toBe(result.rows[1].logoUrl)
+    const used = result.files.find(([, contents]) => contents === 'new.png')
+    expect(result.rows[0].logoUrl).toBe('/static/logos/' + used?.[0])
+    expect(result.files.map(([, contents]) => contents).sort()).toEqual(['new.png', 'unused.png'])
+    const exported = await backup.createSubtrackerBackupArchive()
+    const inspected = await backup.inspectSubtrackerBackupFile({
+      filename: exported.filename, contentType: exported.contentType, base64: exported.buffer.toString('base64')
+    })
+    expect(inspected.summary).toMatchObject({ subscriptionsTotal: 2, tagsTotal: 1, paymentRecordsTotal: 1, logosTotal: 2 })
+    expect(inspected.warnings.every(text => !text.startsWith('api.errors.'))).toBe(true)
+  })
+
+  it('maps budgets to reused tag IDs when restoring settings with append', async () => {
+    const manifest = archive()
+    const old = await db.tag.findFirstOrThrow()
+    manifest.data.tags[0].name = old.name
+    manifest.data.settings.tagBudgets = { tag: 25 }
+    manifest.data.subscriptions[0].currency = 'USDT'
+    const { importToken } = await inspect(manifest)
+    await backup.commitSubtrackerBackup({ importToken, mode: 'append', restoreSettings: true })
+    expect((await db.setting.findUniqueOrThrow({ where: { key: 'tagBudgets' } })).valueJson).toEqual({ [old.id]: 25 })
+    expect((await db.subscription.findUniqueOrThrow({ where: { id: 'new' } })).currency).toBe('USDT')
+  })
+
+  it('keeps staged files out of the unused library and refuses deletion until release', async () => {
+    const { getLocalLogoLibrary, deleteLocalLogoFromLibrary } = await import('../../src/services/logo.service')
+    const batch = Symbol('test')
+    await storage.write('pending.png', Buffer.from('pending'), batch)
+    expect((await getLocalLogoLibrary()).map(x => x.filename)).not.toContain('pending.png')
+    await expect(deleteLocalLogoFromLibrary('pending.png')).rejects.toThrow()
+    storage.release(batch)
+    expect((await getLocalLogoLibrary()).map(x => x.filename)).toContain('pending.png')
+    await expect(deleteLocalLogoFromLibrary('pending.png')).resolves.toMatchObject({ deleted: true })
+    await expect(storage.write('old.png', Buffer.from('collision'))).rejects.toMatchObject({ code: 'EEXIST' })
+    expect(readFileSync(join(logos, 'old.png'), 'utf8')).toBe('original')
+  })
+
+  it('does not duplicate files on repeated append or keep a file from a failed import', async () => {
+    await restore('append')
+    const result = await snapshot()
+    const repeated = await restore('append')
+    expect(repeated).toMatchObject({ importedLogos: 0, skippedPaymentRecords: 1, skippedSubscriptions: 1 })
+    expect(await snapshot()).toEqual(result)
+    const withDuplicatePlan = archive()
+    withDuplicatePlan.data.subscriptions[0].id = 'conflicting'
+    withDuplicatePlan.data.paymentRecords = []
+    withDuplicatePlan.assets.logos[0].referencedBySubscriptionIds = ['conflicting']
+    await expect(restore('append', withDuplicatePlan)).rejects.toThrow()
+    expect(await snapshot()).toEqual(result)
+  })
+})

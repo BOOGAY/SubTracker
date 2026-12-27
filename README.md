@@ -87,6 +87,14 @@ Default credentials:
 - **Login and session controls**: support remember-me sessions, default-password change reminders, and rate limiting after repeated login failures.
 - **Interface**: support Simplified Chinese and English, light, dark, and system themes, with a sticky desktop sidebar and independently scrollable content.
 
+## Restoring a native ZIP backup
+
+Keep the ZIP private. It can contain notification and AI provider credentials. Preview checks the manifest, notification plans, record references and local logo files before issuing a restore token. Older v1 archives without independent plans are supported.
+
+Replace restores business data and settings, including unreferenced library logos. Local login credentials, session secrets and the selected interface language stay in place. Append skips existing subscription and payment IDs and reuses tags by name. When keeping your settings, the imported calendar dates use your current timezone.
+
+The database changes commit in one transaction. New logos have separate filenames and the old logos remain until the commit succeeds. A process crash or cleanup failure can leave unused files. Review the logo library after an interrupted restore. Run a single API instance and avoid concurrent edits during recovery.
+
 ## Independent notification plans
 
 Each subscription can have up to 20 plans with separate amounts, schedules, and templates. The web form keeps each plan's ID and checks the original versions on save. If a scan or another editor changed the plans, the API returns HTTP 409 and the form stays open. Copy any unsaved edits before refreshing.

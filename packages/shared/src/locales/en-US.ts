@@ -1451,6 +1451,7 @@ Hard requirements:
         wallosCommitFailed: 'Wallos import failed',
         subtrackerBackupInspectFailed: 'SubTracker backup inspect failed',
         subtrackerBackupCommitFailed: 'SubTracker backup restore failed',
+        subtrackerRestoreBusy: 'Another restore is in progress. Try again when it finishes.',
         subtrackerBackupManifestInvalid: 'The backup manifest is invalid',
         subtrackerBackupInvalidFile: 'This is not a valid SubTracker backup file',
         subtrackerBackupUnsupportedVersion: 'Unsupported backup version: {version}',
@@ -1482,6 +1483,7 @@ Hard requirements:
         logoNeedsManualFill: 'The logo file must be restored later from a directory or ZIP package.'
       },
       subtrackerBackupWarnings: {
+        logoCleanup: 'Data restored. Some unused logos could not be removed. Review the local logo library.',
         noLocalLogos: 'This backup does not include local logo files.',
         noPaymentRecords: 'This backup does not include payment records.',
         excludedSecretsAndHistory: 'Login credentials, session secrets, webhook history, and exchange-rate data will not be restored.',

@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import { mkdir, readFile, readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import AdmZip from 'adm-zip'
+import type { Prisma } from '@prisma/client'
 import type {
   AppLocale,
   NotificationWebhookSettingsInput,
@@ -24,6 +25,8 @@ import { getAppSettings, setSetting } from './settings.service'
 import { getSubscriptionOrder, setSubscriptionOrder } from './subscription-order.service'
 import { normalizeTagIds } from './tag.service'
 import { getPrimaryWebhookEndpoint } from './webhook.service'
+import { manifestSchema } from './subtracker-manifest'
+import { logoStorage } from './logo-storage'
 
 const IMPORT_TOKEN_TTL_MS = 15 * 60 * 1000
 const BACKUP_SCHEMA_VERSION = 1
@@ -33,7 +36,9 @@ const MANIFEST_ENTRY = 'manifest.json'
 const LOGO_ENTRY_PREFIX = 'logos/'
 const EXCLUDED_SETTING_KEYS = new Set([
   'authCredentials',
-  'authSessionSecret'
+  'authSessionSecret',
+  'appLocale',
+  'systemDefaultLocale'
 ])
 
 type BackupManifest = {
@@ -343,7 +348,11 @@ function parseBackupManifest(raw: unknown, locale: AppLocale = DEFAULT_APP_LOCAL
     throw new Error(getMessage(locale, 'api.errors.imports.subtrackerBackupManifestMissingData'))
   }
 
-  return manifest
+  const parsed = manifestSchema.safeParse(raw)
+  if (!parsed.success) {
+    throw new Error(getMessage(locale, 'api.errors.imports.subtrackerBackupManifestInvalid'))
+  }
+  return parsed.data
 }
 
 async function decodeBackupArchive(input: SubtrackerBackupInspectInput, locale: AppLocale = DEFAULT_APP_LOCALE) {
@@ -353,24 +362,38 @@ async function decodeBackupArchive(input: SubtrackerBackupInspectInput, locale: 
   }
 
   const zip = new AdmZip(buffer)
-  const entries = zip.getEntries()
-  const manifestEntry = entries.find((entry) => !entry.isDirectory && normalizeZipLogoPath(entry.entryName) === MANIFEST_ENTRY)
+  const entries = new Map<string, ReturnType<AdmZip['getEntries']>[number]>()
+  for (const entry of zip.getEntries()) {
+    if (entry.isDirectory) continue
+    const name = normalizeZipLogoPath(entry.entryName)
+    if (entries.has(name)) throw new Error(getMessage(locale, 'api.errors.imports.subtrackerBackupManifestInvalid'))
+    entries.set(name, entry)
+  }
+  const manifestEntry = entries.get(MANIFEST_ENTRY)
   if (!manifestEntry) {
     throw new Error(getMessage(locale, 'api.errors.imports.subtrackerBackupMissingManifest'))
   }
 
-  const manifest = parseBackupManifest(JSON.parse(manifestEntry.getData().toString('utf8')), locale)
+  let raw: unknown
+  try {
+    raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(manifestEntry.getData()))
+  } catch {
+    throw new Error(getMessage(locale, 'api.errors.imports.subtrackerBackupManifestInvalid'))
+  }
+  const manifest = parseBackupManifest(raw, locale)
   const logoAssets = new Map<string, { buffer: Buffer; contentType: string }>()
 
   for (const asset of manifest.assets.logos) {
     const normalizedPath = normalizeZipLogoPath(asset.path)
-    const entry = entries.find((item) => !item.isDirectory && normalizeZipLogoPath(item.entryName) === normalizedPath)
+    const entry = entries.get(normalizedPath)
     if (!entry) {
       throw new Error(getMessage(locale, 'api.errors.imports.subtrackerBackupMissingLogo', { path: asset.path }))
     }
 
+    const data = entry.getData()
+    if (!data.length) throw new Error(getMessage(locale, 'api.errors.imports.subtrackerBackupMissingLogo', { path: asset.path }))
     logoAssets.set(normalizedPath, {
-      buffer: entry.getData(),
+      buffer: data,
       contentType: asset.contentType
     })
   }
@@ -433,15 +456,15 @@ function buildBackupWarnings(manifest: BackupManifest, locale: AppLocale = DEFAU
   const warnings: string[] = []
 
   if (manifest.assets.logos.length === 0) {
-    warnings.push(getMessage(locale, 'api.errors.imports.subtrackerBackupWarnings.noLocalLogos'))
+    warnings.push(getMessage(locale, 'api.errors.subtrackerBackupWarnings.noLocalLogos'))
   }
 
   if (manifest.data.paymentRecords.length === 0) {
-    warnings.push(getMessage(locale, 'api.errors.imports.subtrackerBackupWarnings.noPaymentRecords'))
+    warnings.push(getMessage(locale, 'api.errors.subtrackerBackupWarnings.noPaymentRecords'))
   }
 
-  warnings.push(getMessage(locale, 'api.errors.imports.subtrackerBackupWarnings.excludedSecretsAndHistory'))
-  warnings.push(getMessage(locale, 'api.errors.imports.subtrackerBackupWarnings.appendModeDedup'))
+  warnings.push(getMessage(locale, 'api.errors.subtrackerBackupWarnings.excludedSecretsAndHistory'))
+  warnings.push(getMessage(locale, 'api.errors.subtrackerBackupWarnings.appendModeDedup'))
 
   return warnings
 }
@@ -480,35 +503,24 @@ export async function inspectSubtrackerBackupFile(
   return preview
 }
 
-async function clearBusinessData() {
-  await prisma.paymentRecord.deleteMany()
-  await prisma.subscriptionTag.deleteMany()
-  await prisma.subscription.deleteMany()
-  await prisma.tag.deleteMany()
-  await prisma.setting.deleteMany({
+async function clearBusinessData(tx: Prisma.TransactionClient) {
+  await tx.paymentRecord.deleteMany()
+  await tx.subscriptionTag.deleteMany()
+  await tx.subscription.deleteMany()
+  await tx.tag.deleteMany()
+  await tx.setting.deleteMany({
     where: {
       key: {
         notIn: Array.from(EXCLUDED_SETTING_KEYS)
       }
     }
   })
-
-  const logoDir = getLogoStorageDir()
-  await mkdir(logoDir, { recursive: true })
-  const existingFiles = await readdir(logoDir)
-  await Promise.all(existingFiles.map((file) => rm(path.join(logoDir, file), { force: true })))
 }
 
-async function restoreSettingsFromBackup(settings: BackupManifest['data']['settings']) {
-  await Promise.all(
-    Object.entries(settings).map(([key, value]) => setSetting(key, value))
-  )
-}
-
-async function buildTagRestoreMap(manifest: BackupManifest) {
+async function buildTagRestoreMap(tx: Prisma.TransactionClient, manifest: BackupManifest) {
   const existingByName = new Map<string, BackupTagRow>(
     (
-      await prisma.tag.findMany({
+      await tx.tag.findMany({
         where: {
           name: {
             in: manifest.data.tags.map((tag) => tag.name)
@@ -530,7 +542,7 @@ async function buildTagRestoreMap(manifest: BackupManifest) {
       continue
     }
 
-    await prisma.tag.create({
+    await tx.tag.create({
       data: {
         id: tag.id,
         name: tag.name,
@@ -550,19 +562,14 @@ async function buildTagRestoreMap(manifest: BackupManifest) {
   }
 }
 
-async function importLogoFromAsset(
-  subscriptionId: string,
-  manifest: BackupManifest,
-  logoAssets: Map<string, { buffer: Buffer; contentType: string }>,
-  locale: AppLocale = DEFAULT_APP_LOCALE
-) {
-  const asset = manifest.assets.logos.find((item) => item.referencedBySubscriptionIds.includes(subscriptionId))
-  if (!asset) return null
+type RestoredLogo = Awaited<ReturnType<typeof saveImportedLogoBuffer>>
+let restoring = false
 
-  const entry = logoAssets.get(normalizeZipLogoPath(asset.path))
-  if (!entry) return null
-
-  return saveImportedLogoBuffer(entry.buffer, entry.contentType, 'backup-zip', locale)
+async function removeLogoFiles(filenames: string[]) {
+  const results = await Promise.allSettled(filenames.map(filename =>
+    rm(path.join(getLogoStorageDir(), filename), { force: true })
+  ))
+  return results.some(result => result.status === 'rejected')
 }
 
 function toPaymentRecordCreateManyInput(records: PaymentRecordDto[]) {
@@ -592,19 +599,72 @@ export async function commitSubtrackerBackup(
     previewCache.delete(input.importToken)
     throw new Error(getMessage(locale, 'api.errors.imports.importTokenInvalid'))
   }
+  if (restoring) throw new Error(getMessage(locale, 'api.errors.imports.subtrackerRestoreBusy'))
   previewCache.delete(input.importToken)
+  restoring = true
+  const batch = Symbol('backup')
+  const staged = new Map<string, RestoredLogo>()
+  const retained = new Set<string>()
+  let committed = false
+  try {
+    // New logo names are unique. Keep the original files intact until the
+    // database commits, including for failures during the last settings write.
+    let obsolete: string[] = []
+    if (input.mode === 'replace') {
+      const dir = getLogoStorageDir()
+      await mkdir(dir, { recursive: true })
+      obsolete = (await readdir(dir, { withFileTypes: true }))
+        .filter(entry => entry.isFile() && !logoStorage.isPending(entry.name) && fileTypeFromName(entry.name) !== 'application/octet-stream')
+        .map(entry => entry.name)
+    }
+    for (const asset of cached.manifest.assets.logos) {
+      if (input.mode === 'append' && !asset.referencedBySubscriptionIds.length) continue
+      const entry = cached.logoAssets.get(normalizeZipLogoPath(asset.path))!
+      staged.set(asset.sourceLogoUrl, await saveImportedLogoBuffer(entry.buffer, entry.contentType, 'backup-zip', locale, batch))
+    }
+    const result = await prisma.$transaction(
+      tx => restoreBusinessData(tx, input, cached, staged, retained),
+      { timeout: 60000 }
+    )
+    committed = true
+    if (input.mode === 'append') {
+      for (const [source, file] of staged) {
+        if (!retained.has(source)) obsolete.push(path.basename(file.logoUrl))
+      }
+    }
+    if (await removeLogoFiles(obsolete)) {
+      result.warnings.push(getMessage(locale, 'api.errors.subtrackerBackupWarnings.logoCleanup'))
+    }
+    return result
+  } finally {
+    try {
+      if (!committed) await removeLogoFiles(Array.from(staged.values(), file => path.basename(file.logoUrl)))
+    } finally {
+      logoStorage.release(batch)
+      restoring = false
+    }
+  }
+}
 
-  const { manifest, logoAssets } = cached
-  const appTimezone = manifest.data.settings.timezone
+async function restoreBusinessData(
+  tx: Prisma.TransactionClient,
+  input: SubtrackerBackupCommitInput,
+  cached: CachedImportEntry,
+  staged: Map<string, RestoredLogo>,
+  retained: Set<string>
+): Promise<SubtrackerBackupCommitResultDto> {
+  const { manifest } = cached
+  const restoreSettings = input.mode === 'replace' || input.restoreSettings
+  const appTimezone = restoreSettings ? manifest.data.settings.timezone : (await getAppSettings(tx)).timezone
 
   if (input.mode === 'replace') {
-    await clearBusinessData()
+    await clearBusinessData(tx)
   }
 
-  const { tagIdMap, importedTags, reusedTags } = await buildTagRestoreMap(manifest)
+  const { tagIdMap, importedTags, reusedTags } = await buildTagRestoreMap(tx, manifest)
   const existingSubscriptionIds = new Set(
     (
-      await prisma.subscription.findMany({
+      await tx.subscription.findMany({
         where: {
           id: {
             in: manifest.data.subscriptions.map((item) => item.id)
@@ -616,14 +676,12 @@ export async function commitSubtrackerBackup(
       })
     ).map((item: ExistingIdRow) => item.id)
   )
-  const incomingPaymentSubscriptionIds = Array.from(new Set(manifest.data.paymentRecords.map((item) => item.subscriptionId)))
+  const incomingPaymentIds = manifest.data.paymentRecords.map(item => item.id)
   const existingPaymentRecordRows: ExistingIdRow[] =
-    input.mode === 'append' && incomingPaymentSubscriptionIds.length
-      ? await prisma.paymentRecord.findMany({
+    input.mode === 'append' && incomingPaymentIds.length
+      ? await tx.paymentRecord.findMany({
           where: {
-            subscriptionId: {
-              in: incomingPaymentSubscriptionIds
-            }
+            id: { in: incomingPaymentIds }
           },
           select: {
             id: true
@@ -636,7 +694,6 @@ export async function commitSubtrackerBackup(
   let skippedSubscriptions = 0
   let importedPaymentRecords = 0
   let skippedPaymentRecords = 0
-  let importedLogos = 0
   const importedSubscriptionIds = new Set<string>()
   const subscriptionTagRows: Array<{ subscriptionId: string; tagId: string }> = []
   const paymentRecordRows: PaymentRecordDto[] = []
@@ -647,15 +704,10 @@ export async function commitSubtrackerBackup(
       continue
     }
 
-    const importedLogo = subscription.logoUrl?.startsWith('/static/logos/')
-      ? await importLogoFromAsset(subscription.id, manifest, logoAssets, locale)
-      : null
+    const importedLogo = subscription.logoUrl ? staged.get(subscription.logoUrl) : undefined
+    if (importedLogo && subscription.logoUrl) retained.add(subscription.logoUrl)
 
-    if (importedLogo) {
-      importedLogos += 1
-    }
-
-    await prisma.subscription.create({
+    await tx.subscription.create({
       data: {
         id: subscription.id,
         name: subscription.name,
@@ -711,7 +763,7 @@ export async function commitSubtrackerBackup(
   }
 
   if (subscriptionTagRows.length > 0) {
-    await prisma.subscriptionTag.createMany({
+    await tx.subscriptionTag.createMany({
       data: subscriptionTagRows
     })
   }
@@ -727,43 +779,36 @@ export async function commitSubtrackerBackup(
   }
 
   if (paymentRecordRows.length > 0) {
-    await prisma.paymentRecord.createMany({
+    await tx.paymentRecord.createMany({
       data: toPaymentRecordCreateManyInput(paymentRecordRows)
     })
   }
 
-  if (input.mode === 'replace') {
-    await setSubscriptionOrder(manifest.data.subscriptionOrder.filter((id) => manifest.data.subscriptions.some((item) => item.id === id)))
-    await restoreSettingsFromBackup(manifest.data.settings)
-    await setSetting('notificationWebhook', manifest.data.notificationWebhook)
-  } else {
-    if (importedSubscriptionIds.size > 0) {
-      const appendOrder = new Set(await getSubscriptionOrder())
-      for (const id of manifest.data.subscriptionOrder) {
-        if (importedSubscriptionIds.has(id) && !appendOrder.has(id)) {
-          appendOrder.add(id)
-        }
-      }
-      await setSubscriptionOrder(Array.from(appendOrder))
+  if (input.mode === 'replace' || importedSubscriptionIds.size > 0) {
+    const order = input.mode === 'append' ? await getSubscriptionOrder(tx) : []
+    await setSubscriptionOrder([...order, ...manifest.data.subscriptionOrder.filter(id => importedSubscriptionIds.has(id))], tx)
+  }
+  if (restoreSettings) {
+    const tagBudgets = Object.fromEntries(Object.entries(manifest.data.settings.tagBudgets)
+      .filter(([id]) => tagIdMap.has(id))
+      .map(([id, budget]) => [tagIdMap.get(id)!, budget]))
+    for (const [key, value] of Object.entries({ ...manifest.data.settings, tagBudgets })) {
+      if (!EXCLUDED_SETTING_KEYS.has(key)) await setSetting(key, value, tx)
     }
-
-    if (input.restoreSettings) {
-      await restoreSettingsFromBackup(manifest.data.settings)
-      await setSetting('notificationWebhook', manifest.data.notificationWebhook)
-    }
+    await setSetting('notificationWebhook', manifest.data.notificationWebhook, tx)
   }
 
   return {
     mode: input.mode,
     clearedExistingData: input.mode === 'replace',
-    restoredSettings: input.mode === 'replace' || input.restoreSettings,
+    restoredSettings: restoreSettings,
     importedTags,
     reusedTags,
     importedSubscriptions,
     skippedSubscriptions,
     importedPaymentRecords,
     skippedPaymentRecords,
-    importedLogos,
-    warnings: cached.preview.warnings
+    importedLogos: input.mode === 'replace' ? staged.size : retained.size,
+    warnings: [...cached.preview.warnings]
   }
 }

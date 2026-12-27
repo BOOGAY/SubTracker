@@ -1,15 +1,8 @@
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { PrismaClient } from '@prisma/client'
+import { createTempDatabase } from './temp-database'
 import Fastify from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const directory = mkdtempSync(join(tmpdir(), 'subtracker-plans-'))
-const datasourceUrl = 'file:' + join(directory, 'test.db').replaceAll('\\', '/')
-const db = new PrismaClient({ datasourceUrl })
+const { db, initialize, dispose } = createTempDatabase()
 const app = Fastify()
 const dispatch = vi.fn()
 const sendMail = vi.fn()
@@ -20,10 +13,7 @@ const plan = { name: 'Monthly', amount: 3, currency: 'CNY', intervalUnit: 'month
 type Version = { id: string; updatedAt: string }
 
 beforeAll(async () => {
-  execFileSync(process.execPath, [
-    createRequire(import.meta.url).resolve('prisma/build/index.js'), 'db', 'push', '--skip-generate',
-    '--schema', 'prisma/schema.prisma'
-  ], { env: { ...process.env, DATABASE_URL: datasourceUrl }, windowsHide: true })
+  await initialize()
   vi.doMock('../../src/db', () => ({ prisma: db }))
   vi.doMock('nodemailer', () => ({ default: { createTransport: () => ({ sendMail }) } }))
   vi.doMock('../../src/services/channel-notification.service', () => ({ dispatchNotificationEvent: dispatch }))
@@ -43,11 +33,10 @@ beforeEach(async () => {
 
 afterAll(async () => {
   await app.close()
-  await db.$disconnect()
+  await dispose()
   vi.doUnmock('../../src/db')
   vi.doUnmock('nodemailer')
   vi.doUnmock('../../src/services/channel-notification.service')
-  rmSync(directory, { recursive: true, force: true, maxRetries: 3 })
 })
 
 async function create(notificationPlans: Record<string, unknown>[] = [plan]) {

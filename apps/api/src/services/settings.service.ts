@@ -9,6 +9,7 @@ import {
   type AppLocale,
   type SettingsInput
 } from '@subtracker/shared'
+import type { Prisma } from '@prisma/client'
 import { prisma } from '../db'
 import { config } from '../config'
 import {
@@ -69,14 +70,16 @@ const DEFAULT_APPRISE_CONFIG: SettingsInput['appriseConfig'] = {
 
 const DEFAULT_NOTIFICATION_TEMPLATE_CONFIG: SettingsInput['notificationTemplateConfig'] = createEmptyNotificationTemplateConfig()
 
-export async function getSetting<T>(key: string, fallback: T): Promise<T> {
-  const row = await prisma.setting.findUnique({ where: { key } })
+type SettingsDb = Pick<Prisma.TransactionClient, 'setting'>
+
+export async function getSetting<T>(key: string, fallback: T, db: SettingsDb = prisma): Promise<T> {
+  const row = await db.setting.findUnique({ where: { key } })
   if (!row) return fallback
   return row.valueJson as T
 }
 
-export async function setSetting<T>(key: string, value: T): Promise<void> {
-  await prisma.setting.upsert({
+export async function setSetting<T>(key: string, value: T, db: SettingsDb = prisma): Promise<void> {
+  await db.setting.upsert({
     where: { key },
     update: { valueJson: value as object },
     create: { key, valueJson: value as object }
@@ -115,8 +118,8 @@ function hasDirectForgotPasswordChannelEnabled(settings: {
   )
 }
 
-export async function getAppSettings(): Promise<SettingsInput> {
-  const rows = await prisma.setting.findMany()
+export async function getAppSettings(db: SettingsDb = prisma): Promise<SettingsInput> {
+  const rows = await db.setting.findMany()
   const settingsMap = new Map<string, unknown>(rows.map((row: { key: string; valueJson: unknown }) => [row.key, row.valueJson]))
 
   const baseCurrency = readSettingsValue(settingsMap, 'baseCurrency', config.baseCurrency)

@@ -1,10 +1,11 @@
-import { mkdir, readdir, stat, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, stat, unlink } from 'node:fs/promises'
 import crypto from 'node:crypto'
 import path from 'node:path'
 import { prisma } from '../db'
+import { logoStorage } from './logo-storage'
 import { DEFAULT_APP_LOCALE, getMessage, type AppLocale, type LogoSearchResultDto } from '@subtracker/shared'
 
-const logoDir = path.resolve(process.cwd(), 'apps/api/storage/logos')
+const logoDir = logoStorage.dir
 const SEARCH_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36'
 const LOGO_REQUEST_TIMEOUT_MS = 20000
@@ -608,12 +609,9 @@ export async function searchSubscriptionLogos(
   return result
 }
 
-async function writeLogoBuffer(buffer: Buffer, contentType: string, logoSource: string) {
-  await mkdir(logoDir, { recursive: true })
-
+async function writeLogoBuffer(buffer: Buffer, contentType: string, logoSource: string, batch?: symbol) {
   const filename = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${extensionMap[contentType] ?? '.png'}`
-  const absolutePath = path.join(logoDir, filename)
-  await writeFile(absolutePath, buffer)
+  await logoStorage.write(filename, buffer, batch)
 
   return {
     logoUrl: `/static/logos/${filename}`,
@@ -625,7 +623,8 @@ export async function saveImportedLogoBuffer(
   buffer: Buffer,
   contentType: string,
   logoSource = 'wallos-zip',
-  locale: AppLocale = DEFAULT_APP_LOCALE
+  locale: AppLocale = DEFAULT_APP_LOCALE,
+  batch?: symbol
 ) {
   if (!allowedTypes.has(contentType)) {
     throw new Error(getLogoMessage(locale, 'api.errors.subscriptions.logoUnsupportedImageType'))
@@ -633,7 +632,7 @@ export async function saveImportedLogoBuffer(
   if (!buffer.length) {
     throw new Error(getLogoMessage(locale, 'api.errors.subscriptions.logoBufferEmpty'))
   }
-  return writeLogoBuffer(buffer, contentType, logoSource)
+  return writeLogoBuffer(buffer, contentType, logoSource, batch)
 }
 
 function isLocalLogoUrl(url?: string | null) {
@@ -755,11 +754,16 @@ export async function getLocalLogoLibrary() {
 
   const files = await readdir(logoDir)
   for (const file of files) {
+    if (logoStorage.isPending(file) || !/\.(?:png|jpe?g|webp|svg)$/i.test(file)) continue
     const logoUrl = `/static/logos/${file}`
     if (map.has(logoUrl)) continue
 
     const filePath = path.join(logoDir, file)
-    const info = await stat(filePath)
+    const info = await stat(filePath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      return null
+    })
+    if (!info?.isFile() || !info.size) continue
     map.set(logoUrl, {
       label: getLogoMessage(DEFAULT_APP_LOCALE, 'logos.library.unusedLogo'),
       logoUrl,
@@ -792,7 +796,7 @@ export async function deleteLocalLogoFromLibrary(filename: string, locale: AppLo
     }
   })
 
-  if (usageCount > 0) {
+  if (usageCount > 0 || logoStorage.isPending(safeName)) {
     throw new Error(getLogoMessage(locale, 'api.errors.subscriptions.logoInUseCannotDelete'))
   }
 

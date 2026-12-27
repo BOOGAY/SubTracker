@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   prismaMock: {
+    $transaction: vi.fn(),
     tag: {
       findMany: vi.fn(),
       create: vi.fn()
@@ -136,7 +137,8 @@ describe('subtracker backup service', () => {
     mocks.prismaMock.subscriptionTag.createMany.mockReset()
     mocks.prismaMock.subscriptionTag.deleteMany.mockReset()
     mocks.prismaMock.setting.deleteMany.mockReset()
-    mocks.getAppSettingsMock.mockReset()
+    mocks.prismaMock.$transaction.mockReset().mockImplementation(callback => callback(mocks.prismaMock))
+    mocks.getAppSettingsMock.mockReset().mockResolvedValue({ timezone: 'Asia/Shanghai' })
     mocks.getPrimaryWebhookEndpointMock.mockReset()
     mocks.getSubscriptionOrderMock.mockReset()
     mocks.setSubscriptionOrderMock.mockReset()
@@ -309,7 +311,7 @@ describe('subtracker backup service', () => {
         })
       ]
     })
-    expect(mocks.setSubscriptionOrderMock).toHaveBeenCalledWith(['sub_old', 'sub_new'])
+    expect(mocks.setSubscriptionOrderMock).toHaveBeenCalledWith(['sub_old', 'sub_new'], mocks.prismaMock)
   })
 
   it('does not rewrite order during append no-op', async () => {
