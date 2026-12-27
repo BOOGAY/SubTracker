@@ -61,6 +61,18 @@ describe('notification service', () => {
     ])
   })
 
+  it('does not send an hour early if the host clock skipped the reminder hour', async () => {
+    notificationServiceMocks.findManyMock.mockResolvedValue([createSubscription({
+      nextRenewalDate: new Date('2026-03-29T00:00:00Z'), advanceReminderRules: '0&02:15;'
+    })])
+    const preview = await scanRenewalNotifications(new Date('2026-03-29T01:30:45Z'), { timezone: 'UTC', dryRun: true })
+    expect(preview.scan.scanTime).toBe('2026-03-29 01:30:00')
+    expect(preview.matchedReminderCount).toBe(0)
+    const due = await scanRenewalNotifications(new Date('2026-03-29T02:15:00Z'), { timezone: 'UTC', dryRun: true })
+    expect(due.matchedReminderCount).toBe(1)
+    expect(notificationServiceMocks.dispatchNotificationEventMock).not.toHaveBeenCalled()
+  })
+
   it('omits debug candidates by default', async () => {
     const result = await scanRenewalNotifications(new Date('2026-05-01T09:30:00.000+08:00'))
 

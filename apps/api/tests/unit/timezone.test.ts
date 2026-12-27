@@ -3,15 +3,38 @@ import {
   DEFAULT_APP_TIMEZONE,
   buildSupportedTimezones,
   endOfDayDateInTimezone,
+  endOfMonthDateInTimezone,
   formatDateInTimezone,
   formatDateTimeInTimezone,
   getNowInTimezone,
   normalizeAppTimezone,
   parseDateInTimezone,
-  startOfDayDateInTimezone
+  startOfDayDateInTimezone,
+  startOfMonthDateInTimezone
 } from '../../src/utils/timezone'
 
 describe('timezone utils', () => {
+  it.each([
+    ['America/Los_Angeles', '2026-03-08', '2026-03-08T08:00:00Z', '2026-03-09T06:59:59.999Z'],
+    ['America/Santiago', '2026-04-05', '2026-04-05T04:00:00Z', '2026-04-06T03:59:59.999Z'],
+    ['America/Santiago', '2026-09-06', '2026-09-06T04:00:00Z', '2026-09-07T02:59:59.999Z'],
+    ['America/Havana', '2026-11-01', '2026-11-01T04:00:00Z', '2026-11-02T04:59:59.999Z'],
+    ['Australia/Lord_Howe', '2026-10-04', '2026-10-03T13:30:00Z', '2026-10-04T12:59:59.999Z']
+  ])('resolves the complete local day in %s on %s, including midnight changes', (zone, day, start, end) => {
+    expect(parseDateInTimezone(day, zone)).toEqual(new Date(start))
+    expect(startOfDayDateInTimezone(new Date(end), zone)).toEqual(new Date(start))
+    expect(endOfDayDateInTimezone(day, zone)).toEqual(new Date(end))
+    expect(formatDateInTimezone(new Date(Date.parse(start) - 1), zone) < day).toBe(true)
+    expect(formatDateInTimezone(new Date(Date.parse(end) + 1), zone) > day).toBe(true)
+  })
+
+  it('keeps UTC wall time intact even during a gap in the host clock', () => {
+    expect(formatDateTimeInTimezone('2026-03-29T01:30:00Z', 'UTC')).toBe('2026-03-29 01:30:00')
+    expect(formatDateTimeInTimezone('2026-03-08T02:30:00Z', 'UTC')).toBe('2026-03-08 02:30:00')
+    expect(startOfMonthDateInTimezone('2026-11-20', 'America/Havana')).toEqual(new Date('2026-11-01T04:00:00Z'))
+    expect(endOfMonthDateInTimezone('2026-10-21', 'America/Havana')).toEqual(new Date('2026-11-01T03:59:59.999Z'))
+  })
+
   it('treats a calendar filter as a local day during the repeated hour', () => {
     expect(startOfDayDateInTimezone('2026-11-01', 'America/New_York')).toEqual(new Date('2026-11-01T04:00:00Z'))
     expect(endOfDayDateInTimezone('2026-11-01', 'America/New_York')).toEqual(new Date('2026-11-02T04:59:59.999Z'))

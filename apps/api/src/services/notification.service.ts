@@ -1,4 +1,3 @@
-import dayjs from 'dayjs'
 import { getMessage, type AppLocale } from '@subtracker/shared'
 import { prisma } from '../db'
 import { toIsoDate } from '../utils/date'
@@ -13,7 +12,6 @@ import {
   endOfDayDateInTimezone,
   formatDateInTimezone,
   formatDateTimeInTimezone,
-  getNowInTimezone,
   parseDateInTimezone
 } from '../utils/timezone'
 import {
@@ -282,7 +280,7 @@ function buildDispatchEntry(
 }
 
 function buildScanDiagnostics(input: {
-  now: dayjs.Dayjs
+  scanTime: string
   settings: Awaited<ReturnType<typeof getNotificationScanSettings>>
   maxAdvanceDays: number
   queryStart: Date
@@ -290,7 +288,7 @@ function buildScanDiagnostics(input: {
   customRuleQueryEnd: Date
 }) {
   return {
-    scanTime: formatDateTimeInTimezone(input.now.toDate(), input.settings.timezone),
+    scanTime: input.scanTime,
     timezone: input.settings.timezone,
     defaultAdvanceReminderRules: input.settings.defaultAdvanceReminderRules,
     defaultOverdueReminderRules: input.settings.defaultOverdueReminderRules,
@@ -344,9 +342,10 @@ export async function scanRenewalNotifications(
   }
   const dryRun = overrides.dryRun ?? false
   const includeDebugCandidates = overrides.includeDebugCandidates ?? false
-  const now = getNowInTimezone(today, appSettings.timezone).second(0).millisecond(0)
-  const currentDay = Date.parse(now.format('YYYY-MM-DD'))
-  const localMinute = now.format('HH:mm')
+  const scanTime = formatDateTimeInTimezone(today, appSettings.timezone).slice(0, 16) + ':00'
+  const date = scanTime.slice(0, 10)
+  const currentDay = Date.parse(date)
+  const localMinute = scanTime.slice(11, 16)
   const maxAdvanceDays = getMaxReminderDays(appSettings.defaultAdvanceReminderRules, 'advance')
   const maxOverdueDays = getMaxReminderDays(appSettings.defaultOverdueReminderRules, 'overdue')
   const localDay = (offset: number) => {
@@ -393,7 +392,7 @@ export async function scanRenewalNotifications(
     }
   })
   const scan = buildScanDiagnostics({
-    now,
+    scanTime,
     settings: appSettings,
     maxAdvanceDays,
     queryStart,
@@ -445,7 +444,7 @@ export async function scanRenewalNotifications(
   const mergedPayload = buildMergedPayload(dispatchEntries, appSettings.locale)
   const mergedParams: NotificationDispatchParams = buildDispatchParamsFromDedupEntries(dispatchEntries, {
     resourceKey: 'subscriptions:scan-summary',
-    periodKey: `${toIsoDate(now.toDate(), appSettings.timezone)}:summary:${buildMergedPeriodKey(dispatchEntries)}`
+    periodKey: `${date}:summary:${buildMergedPeriodKey(dispatchEntries)}`
   })
   const channelResults = dryRun
     ? []

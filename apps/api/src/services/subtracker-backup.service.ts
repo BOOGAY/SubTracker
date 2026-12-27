@@ -19,7 +19,7 @@ import type {
 } from '@subtracker/shared'
 import { DEFAULT_APP_LOCALE, SettingsSchema, getMessage } from '@subtracker/shared'
 import { prisma } from '../db'
-import { formatDateInTimezone, parseDateInTimezone, toTimezonedDayjs } from '../utils/timezone'
+import { formatDateInTimezone, formatDateTimeInTimezone, parseDateInTimezone } from '../utils/timezone'
 import { getLocalLogoLibrary, getLogoStorageDir, saveImportedLogoBuffer } from './logo.service'
 import { getAppSettings, setSetting } from './settings.service'
 import { getSubscriptionOrder, setSubscriptionOrder } from './subscription-order.service'
@@ -160,7 +160,7 @@ function createImportToken() {
 }
 
 function buildBackupFileName(timezone: string, now = new Date()) {
-  const stamp = toTimezonedDayjs(now, timezone).format('YYYY-MM-DDTHH-mm-ss')
+  const stamp = formatDateTimeInTimezone(now, timezone).replace(' ', 'T').replaceAll(':', '-')
   return `subtracker-backup-${stamp}.zip`
 }
 

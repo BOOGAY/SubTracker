@@ -1,4 +1,4 @@
-import { formatDateInTimezone, toTimezonedDayjs } from '../utils/timezone'
+import { formatDateTimeInTimezone } from '../utils/timezone'
 import { getSetting, setSetting } from './settings.service'
 
 function buildDailyTaskStateKey(taskKey: string, timezone: string) {
@@ -27,12 +27,12 @@ export async function runDailyTaskAtLocalHour(
   now: Date,
   execute: () => Promise<void>
 ) {
-  const localNow = toTimezonedDayjs(now, timezone)
-  if (localNow.hour() !== localHour) {
+  const localNow = formatDateTimeInTimezone(now, timezone)
+  if (Number(localNow.slice(11, 13)) !== localHour) {
     return false
   }
 
-  const today = formatDateInTimezone(now, timezone)
+  const today = localNow.slice(0, 10)
   const stateKey = buildDailyTaskStateKey(taskKey, timezone)
   const lastRun = await getSetting<string | null>(stateKey, null)
   if (lastRun === today) {

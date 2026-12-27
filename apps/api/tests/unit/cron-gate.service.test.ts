@@ -9,7 +9,7 @@ vi.mock('../../src/services/settings.service', () => settingsState)
 
 describe('cron gate service', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
   })
 
   it('parses daily cron expressions into hourly triggers', async () => {
@@ -40,6 +40,15 @@ describe('cron gate service', () => {
       '__cron_last_run:refreshExchangeRates:Asia/Shanghai',
       '2026-04-26'
     )
+  })
+
+  it('uses the configured hour when the same host-local hour is missing', async () => {
+    const { runDailyTaskAtLocalHour } = await import('../../src/services/cron-gate.service')
+    settingsState.getSetting.mockResolvedValueOnce(null)
+    const execute = vi.fn(async () => undefined)
+    const ran = await runDailyTaskAtLocalHour('rates', 'UTC', 1, new Date('2026-03-29T01:30:00Z'), execute)
+    expect(ran).toBe(true)
+    expect(execute).toHaveBeenCalledTimes(1)
   })
 
   it('skips execution when the task already ran for the local business day', async () => {
