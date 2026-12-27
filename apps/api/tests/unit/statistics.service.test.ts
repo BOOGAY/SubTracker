@@ -166,6 +166,16 @@ describe('statistics service', () => {
     findManyTagsMock.mockResolvedValue([])
   })
 
+  it('keeps legacy zero and reversed intervals out of monthly estimates', async () => {
+    findManySubscriptionsMock.mockResolvedValue([
+      createSubscription('good'), createSubscription('zero', { billingIntervalCount: 0 }),
+      createSubscription('reverse', { billingIntervalCount: -2 })
+    ])
+    const result = await getOverviewStatistics()
+    expect(result).toMatchObject({ monthlyEstimatedBase: 10, yearlyEstimatedBase: 120, activeSubscriptions: 3 })
+    expect(result.topSubscriptionsByMonthlyCost.every(item => Number.isFinite(item.monthlyAmountBase))).toBe(true)
+  })
+
   it('returns top subscriptions sorted by monthly normalized cost and limited to 10', async () => {
     findManySubscriptionsMock.mockResolvedValue([
       createSubscription('yearly', { name: 'Yearly', amount: 1200, billingIntervalUnit: 'year' }),

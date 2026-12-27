@@ -1,5 +1,5 @@
-import { BillingIntervalUnitSchema, type BillingIntervalUnit } from '@subtracker/shared'
-import { shiftCalendarDate } from './calendar-interval'
+import type { BillingIntervalUnit } from '@subtracker/shared'
+import { billingBoundaryDay, shiftCalendarDate } from './calendar-interval'
 import { formatDateInTimezone, parseDateInTimezone, startOfDayDateInTimezone, toTimezonedDayjs } from './timezone'
 
 export function toIsoDate(date: Date | string, timezone = 'Asia/Shanghai'): string {
@@ -25,9 +25,10 @@ type BillingSchedule = {
 // payment period unless its end is representable and strictly after its start.
 export function nextBillingDate(schedule: BillingSchedule, timezone: string): Date | null {
   const { nextRenewalDate: start, billingIntervalCount: count, billingIntervalUnit: unit } = schedule
-  if (!Number.isSafeInteger(count) || count <= 0 || !BillingIntervalUnitSchema.safeParse(unit).success) return null
   try {
-    const end = addInterval(start, count, unit, timezone)
+    const day = billingBoundaryDay(formatDateInTimezone(start, timezone), count, unit)
+    if (!day) return null
+    const end = parseDateInTimezone(day, timezone)
     return end > start ? end : null
   } catch (error) {
     if (error instanceof RangeError) return null

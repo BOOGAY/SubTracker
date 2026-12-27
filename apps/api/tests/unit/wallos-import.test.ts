@@ -166,6 +166,21 @@ describe('wallos import helpers', () => {
     }
   })
 
+  it('skips overflowing future cycles in JSON and SQLite even for inactive rows', async () => {
+    const json = await jsonPreview(['Every 10000 years', 'Every 10000 days'].map(cycle => ({
+      Name: cycle, Active: 'No', Price: 'USD 1', 'Next Payment': '2026-12-31', 'Payment Cycle': cycle
+    })))
+    expect(json.summary.skippedSubscriptions).toBe(1)
+    expect(json.subscriptionsPreview).toMatchObject([{ billingIntervalCount: 10000, billingIntervalUnit: 'day' }])
+    expect(json.warnings.join(' ')).toContain('json#1')
+    const sqlite = await previewWallosImportFromBase64ForTest({
+      filename: 'wallos.db', contentType: 'application/octet-stream',
+      base64: await createWallosFixtureBase64('UPDATE frequencies SET name=10000 WHERE id=1;')
+    }, { defaultNotifyDays: 3, baseCurrency: 'EUR', sourceTimezone: 'UTC' })
+    expect(sqlite.summary.skippedSubscriptions).toBe(1)
+    expect(sqlite.subscriptionsPreview).toMatchObject([{ billingIntervalCount: 10000, billingIntervalUnit: 'month' }])
+  })
+
   it('skips invalid SQLite payment dates and uses local epoch days for the start', async () => {
     const preview = await previewWallosImportFromBase64ForTest({
       filename: 'wallos.db', contentType: 'application/octet-stream',

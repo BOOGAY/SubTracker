@@ -67,7 +67,8 @@ vi.mock('../../src/services/subscription-order.service', () => ({
   sortSubscriptionsByOrder: routeMocks.sortSubscriptionsByOrderMock
 }))
 
-vi.mock('../../src/services/subscription.service', () => ({
+vi.mock('../../src/services/subscription.service', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/services/subscription.service')>(),
   renewSubscription: routeMocks.renewSubscriptionMock
 }))
 
@@ -412,6 +413,7 @@ describe('subscription routes', () => {
   it('restores expired subscriptions to active when nextRenewalDate is moved to the future', async () => {
     routeMocks.tx.subscription.findUnique.mockResolvedValue({
       id: 'sub_1',
+      billingIntervalUnit: 'month', billingIntervalCount: 1,
       status: 'expired'
     })
     routeMocks.tx.subscription.update.mockResolvedValue({
@@ -448,6 +450,7 @@ describe('subscription routes', () => {
   it('does not auto-reactivate paused subscriptions when editing future nextRenewalDate', async () => {
     routeMocks.tx.subscription.findUnique.mockResolvedValue({
       id: 'sub_1',
+      billingIntervalUnit: 'month', billingIntervalCount: 1,
       status: 'paused'
     })
     routeMocks.tx.subscription.update.mockResolvedValue({

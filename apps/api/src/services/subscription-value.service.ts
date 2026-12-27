@@ -1,7 +1,6 @@
-import { calendarDayDifference, shiftCalendarDate } from '../utils/calendar-interval'
-import { addInterval } from '../utils/date'
+import { billingBoundaryDay, calendarDayDifference } from '../utils/calendar-interval'
 import { convertAmount } from '../utils/money'
-import { formatDateInTimezone } from '../utils/timezone'
+import { formatDateInTimezone, parseDateInTimezone } from '../utils/timezone'
 
 type PaymentRecordLike = {
   amount: number
@@ -42,13 +41,14 @@ function selectAlignedPaymentRecord(subscription: SubscriptionLike, paymentRecor
 }
 
 function resolveFallbackCycleStart(subscription: SubscriptionLike, timezone: string) {
-  const derivedStart = addInterval(
-    subscription.nextRenewalDate,
-    -subscription.billingIntervalCount,
+  const previousDay = billingBoundaryDay(
+    formatDateInTimezone(subscription.nextRenewalDate, timezone),
+    subscription.billingIntervalCount,
     subscription.billingIntervalUnit,
-    timezone
+    'previous'
   )
-
+  if (!previousDay) return subscription.startDate
+  const derivedStart = parseDateInTimezone(previousDay, timezone)
   const startAt = Math.max(derivedStart.getTime(), subscription.startDate.getTime())
   return new Date(startAt)
 }
@@ -93,7 +93,9 @@ export function calculateSubscriptionRemainingValue(
 
   const cycleStartDay = formatDateInTimezone(currentCycleStart, timezone)
   const actualEndDay = formatDateInTimezone(currentCycleEnd, timezone)
-  const packageEndDay = shiftCalendarDate(cycleStartDay, subscription.billingIntervalCount, subscription.billingIntervalUnit)
+  // Legacy rows with an unusable interval can still be viewed and corrected.
+  // Use the recorded boundaries if no nominal package duration is available.
+  const packageEndDay = billingBoundaryDay(cycleStartDay, subscription.billingIntervalCount, subscription.billingIntervalUnit) ?? actualEndDay
   // The package includes both endpoints. Remaining days exclude today.
   const totalCycleDays = Math.max(calendarDayDifference(packageEndDay, cycleStartDay) + 1, 1)
   const normalizedRemainingDays = Math.max(calendarDayDifference(actualEndDay, formatDateInTimezone(now, timezone)), 0)

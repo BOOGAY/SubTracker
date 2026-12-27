@@ -1,6 +1,6 @@
 import dayjs from 'dayjs'
 import utc from 'dayjs/plugin/utc.js'
-import type { BillingIntervalUnit } from '@subtracker/shared'
+import { BillingIntervalUnitSchema, type BillingIntervalUnit } from '@subtracker/shared'
 
 dayjs.extend(utc)
 
@@ -15,6 +15,24 @@ export function shiftCalendarDate(startDay: string, count: number, unit: Billing
   if (!Number.isSafeInteger(count)) throw new RangeError('Invalid calendar interval')
   const start = dayjs.utc(startDay)
   return checkedDay(unit === 'quarter' ? start.add(count * 3, 'month') : start.add(count, unit))
+}
+
+// Validate the actual calendar boundary instead of imposing one arbitrary
+// maximum on intervals expressed in different units.
+export function billingBoundaryDay(
+  day: string, count: number, unit: BillingIntervalUnit, direction: 'next' | 'previous' = 'next'
+) {
+  if (!Number.isSafeInteger(count) || count <= 0 || !BillingIntervalUnitSchema.safeParse(unit).success) return null
+  if (dayjs.utc(day).format('YYYY-MM-DD') !== day) return null
+  const forward = direction === 'next'
+  try {
+    const boundary = shiftCalendarDate(day, forward ? count : -count, unit)
+    if (forward ? boundary <= day : boundary >= day) return null
+    return boundary
+  } catch (error) {
+    if (error instanceof RangeError) return null
+    throw error
+  }
 }
 
 export function calendarDayDifference(endDay: string, startDay: string) {

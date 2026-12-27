@@ -56,6 +56,44 @@ function batch(payload: Record<string, unknown>) {
 }
 
 describe('renewal interleavings with a real SQLite transaction', () => {
+  it('checks the full calendar cycle on create and on individual schedule edits', async () => {
+    const payload = {
+      name: 'Plan', amount: 10, currency: 'USD', startDate: '2026-01-01',
+      nextRenewalDate: '2026-11-01', billingIntervalCount: 10000, billingIntervalUnit: 'year'
+    }
+    const created = await app.inject({ method: 'POST', url: '/subscriptions', payload })
+    expect(created.statusCode).toBe(422)
+    expect(created.json().error.code).toBe('invalid_billing_interval')
+    expect(created.json().error.message).toContain('计费周期')
+    const en = await app.inject({ method: 'POST', url: '/subscriptions', payload, headers: { 'accept-language': 'en-US' } })
+    expect(en.json().error.message).toContain('billing interval')
+    expect(await db.subscription.count()).toBe(0)
+
+    await create()
+    const edit = (payload: object) => app.inject({ method: 'PATCH', url: '/subscriptions/a', payload })
+    // Ten thousand days fits. The same count in years does not.
+    expect((await edit({ billingIntervalCount: 10000 })).statusCode).toBe(200)
+    for (const change of [{ billingIntervalUnit: 'year' }, { nextRenewalDate: '9999-12-31' }, { billingIntervalCount: 2147483648 }]) {
+      expect((await edit(change)).statusCode).toBe(422)
+    }
+    expect(await db.subscription.findUniqueOrThrow({ where: { id: 'a' } })).toMatchObject({
+      billingIntervalCount: 10000, billingIntervalUnit: 'day', nextRenewalDate: due
+    })
+  })
+
+  it('allows a legacy row with an overflowing cycle to be viewed, paused and repaired', async () => {
+    await create()
+    await db.subscription.update({ where: { id: 'a' }, data: { billingIntervalCount: 2147483647 } })
+    const detail = await app.inject({ method: 'GET', url: '/subscriptions/a' })
+    expect(detail.statusCode).toBe(200)
+    expect(detail.json().data).toMatchObject({ currentCycleStartDate: '2026-01-01', currentCycleEndDate: '2026-11-01' })
+    const edit = (payload: object) => app.inject({ method: 'PATCH', url: '/subscriptions/a', payload })
+    expect((await edit({ status: 'paused' })).statusCode).toBe(200)
+    expect((await edit({ billingIntervalCount: 1 })).statusCode).toBe(200)
+    expect((await renew()).statusCode).toBe(200)
+    expect(await db.paymentRecord.count()).toBe(1)
+  })
+
   it.each([0, -1, 2147483647])('refuses an invalid %i-day cycle before fetching rates or writing', async billingIntervalCount => {
     await create()
     await db.subscription.update({ where: { id: 'a' }, data: { billingIntervalCount } })

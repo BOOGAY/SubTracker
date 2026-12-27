@@ -112,6 +112,14 @@ async function snapshot() {
 }
 
 describe('business backup recovery against isolated SQLite and logo storage', () => {
+  it('refuses an unrepresentable renewal before authorizing a replacement', async () => {
+    const before = await snapshot()
+    const manifest = archive()
+    manifest.data.subscriptions[0].billingIntervalCount = 2147483647
+    await expect(inspect(manifest)).rejects.toThrow(/第 1 条订阅|Subscription #1/)
+    expect(await snapshot()).toEqual(before)
+  })
+
   it('rejects malformed plans before issuing a restore token', async () => {
     for (const value of [{}, [null], [plan, plan], [{ ...plan, nextDate: '2026-02-30' }]]) {
       await expect(inspect(archive(value))).rejects.toThrow()

@@ -1,4 +1,4 @@
-import { FastifyInstance } from 'fastify'
+import { FastifyInstance, type FastifyReply } from 'fastify'
 import type { Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '../db'
@@ -42,7 +42,8 @@ import {
 } from '../services/reminder-rules.service'
 import { ensureExchangeRates } from '../services/exchange-rate.service'
 import { getAppTimezone, getDefaultAdvanceReminderRulesSetting } from '../services/settings.service'
-import { parseDateInTimezone, startOfDayDateInTimezone } from '../utils/timezone'
+import { formatDateInTimezone, parseDateInTimezone, startOfDayDateInTimezone } from '../utils/timezone'
+import { billingBoundaryDay } from '../utils/calendar-interval'
 import { normalizeWebsiteUrlInput } from '../utils/website-url'
 
 const subscriptionInclude = {
@@ -224,6 +225,10 @@ async function buildSubscriptionDetailResponse(
       exchangeRates: exchangeRates.rates
     })
   }
+}
+
+function sendInvalidBillingInterval(reply: FastifyReply) {
+  return sendError(reply, 422, 'invalid_billing_interval', 'api.errors.subscriptions.invalidBillingInterval')
 }
 
 export async function subscriptionRoutes(app: FastifyInstance) {
@@ -582,6 +587,10 @@ export async function subscriptionRoutes(app: FastifyInstance) {
       })
     }
 
+    if (!billingBoundaryDay(parsed.data.nextRenewalDate, parsed.data.billingIntervalCount, parsed.data.billingIntervalUnit)) {
+      return sendInvalidBillingInterval(reply)
+    }
+
     let normalizedLogo
     try {
       normalizedLogo = await normalizeLogoForStorage({
@@ -711,6 +720,16 @@ export async function subscriptionRoutes(app: FastifyInstance) {
           throw new Error('api.errors.subscriptions.notFound')
         }
 
+        // Validate partial edits against the same snapshot used for the write.
+        // Unrelated edits (including pausing a legacy row) must remain possible.
+        if (payload.nextRenewalDate !== undefined || payload.billingIntervalCount !== undefined || payload.billingIntervalUnit !== undefined) {
+          const boundary = billingBoundaryDay(
+            payload.nextRenewalDate ?? formatDateInTimezone(existing.nextRenewalDate, timezone),
+            payload.billingIntervalCount ?? existing.billingIntervalCount,
+            payload.billingIntervalUnit ?? existing.billingIntervalUnit
+          )
+          if (!boundary) throw new InvalidBillingInterval()
+        }
         const normalizedNextRenewalDate =
           payload.nextRenewalDate !== undefined ? parseDateInTimezone(payload.nextRenewalDate, timezone) : undefined
         const shouldRestoreActive =
@@ -768,6 +787,7 @@ export async function subscriptionRoutes(app: FastifyInstance) {
 
       return sendOk(reply, flattenSubscriptionTags(updated))
     } catch (error) {
+      if (error instanceof InvalidBillingInterval) return sendInvalidBillingInterval(reply)
       if (error instanceof NotificationPlanConflict) {
         return sendError(reply, 409, 'notification_plan_conflict', 'api.errors.validation.notificationPlansChanged', undefined, {
           locale: request.locale
@@ -806,11 +826,7 @@ export async function subscriptionRoutes(app: FastifyInstance) {
 
       return sendOk(reply, result)
     } catch (error) {
-      if (error instanceof InvalidBillingInterval) {
-        return sendError(reply, 422, 'invalid_billing_interval', 'api.errors.subscriptions.invalidBillingInterval', undefined, {
-          locale: request.locale
-        })
-      }
+      if (error instanceof InvalidBillingInterval) return sendInvalidBillingInterval(reply)
       if (error instanceof RenewalConflict) {
         return sendError(reply, 409, 'renewal_conflict', 'api.errors.subscriptions.renewalConflict', undefined, {
           locale: request.locale

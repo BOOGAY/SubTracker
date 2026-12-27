@@ -350,6 +350,10 @@ function parseBackupManifest(raw: unknown, locale: AppLocale = DEFAULT_APP_LOCAL
 
   const parsed = manifestSchema.safeParse(raw)
   if (!parsed.success) {
+    const invalidCycle = parsed.error.issues.find(({ path }) => path[1] === 'subscriptions' && path[3] === 'billingIntervalCount')
+    if (invalidCycle && typeof invalidCycle.path[2] === 'number') {
+      throw new Error(getMessage(locale, 'api.errors.imports.subtrackerBackupInvalidCycle', { index: invalidCycle.path[2] + 1 }))
+    }
     throw new Error(getMessage(locale, 'api.errors.imports.subtrackerBackupManifestInvalid'))
   }
   return parsed.data

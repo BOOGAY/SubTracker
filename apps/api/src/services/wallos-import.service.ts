@@ -19,6 +19,7 @@ import type {
 import { DEFAULT_APP_LOCALE, getMessage } from '@subtracker/shared'
 import { prisma } from '../db'
 import { parseWallosDate, wallosSchedule } from './wallos-schedule'
+import { billingBoundaryDay } from '../utils/calendar-interval'
 import { parseWallosDbPrice, parseWallosPrice } from './wallos-price'
 import { formatDateInTimezone, normalizeAppTimezone, parseDateInTimezone } from '../utils/timezone'
 import { getAppSettings } from './settings.service'
@@ -499,6 +500,9 @@ function buildJsonPreview(
       cancellationDate, inactive: disabled && !cancellationDate
     })
     if (!schedule.original || !schedule.next) return skip()
+    if (!billingBoundaryDay(schedule.next, derived.cycle.billingIntervalCount, derived.cycle.billingIntervalUnit)) {
+      return skip(getMessage(locale, 'api.errors.wallosWarnings.intervalInvalidSkipped', { row: `json#${index + 1}` }))
+    }
 
     pushRowWarning(warnings, rowWarnings, `json#${index + 1}`, price.warning)
     derived.warnings.forEach((warning) => {
@@ -588,6 +592,14 @@ function buildDbPreview(
     if (!String(row.name ?? '').trim() || row.price == null || !schedule.original || !schedule.next) {
       skippedSubscriptions += 1
       warnings.push(getMessage(locale, 'api.errors.wallosWarnings.subscriptionMissingRequiredSkipped', { id: row.id }))
+      continue
+    }
+
+    if (!billingBoundaryDay(schedule.next, mappedInterval.billingIntervalCount, mappedInterval.billingIntervalUnit)) {
+      skippedSubscriptions += 1
+      warnings.push(getMessage(locale, 'api.errors.wallosWarnings.intervalInvalidSkipped', {
+        row: getMessage(locale, 'api.errors.wallosWarnings.subscriptionPrefix', { id: row.id })
+      }))
       continue
     }
 

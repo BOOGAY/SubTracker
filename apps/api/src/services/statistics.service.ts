@@ -67,6 +67,7 @@ async function fetchStatisticsSubscriptions() {
 }
 
 function monthlyFactor(unit: string, count: number) {
+  if (!Number.isSafeInteger(count) || count <= 0) return 0
   switch (unit) {
     case 'day':
       return 30 / count

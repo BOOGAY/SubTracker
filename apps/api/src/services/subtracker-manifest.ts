@@ -7,6 +7,7 @@ import {
   SettingsSchema,
   SubscriptionStatusSchema
 } from '@subtracker/shared'
+import { billingBoundaryDay } from '../utils/calendar-interval'
 
 const id = z.string().min(1).max(191)
 const timestamp = z.string().datetime({ offset: true })
@@ -28,6 +29,8 @@ const subscription = z.object({
   notificationPlans: z.array(NotificationPlanSchema.extend({ id })).max(NOTIFICATION_PLAN_LIMITS.count).default([]),
   webhookEnabled: z.boolean(), notes: z.string(), tagIds: z.array(id),
   createdAt: timestamp, updatedAt: timestamp
+}).refine(item => billingBoundaryDay(item.nextRenewalDate, item.billingIntervalCount, item.billingIntervalUnit) !== null, {
+  path: ['billingIntervalCount']
 })
 const payment = z.object({
   id, subscriptionId: id, amount: money, currency, baseCurrency: currency,
