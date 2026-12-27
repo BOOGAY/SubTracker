@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { readFileSync } from 'node:fs'
 import { mount } from '@vue/test-utils'
 import { nextTick, ref } from 'vue'

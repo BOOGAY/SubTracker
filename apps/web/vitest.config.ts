@@ -12,7 +12,8 @@ export default defineConfig({
   },
   test: {
     include: ['src/**/*.test.ts', 'tests/**/*.test.ts'],
-    environment: 'jsdom',
+    // Component tests and browser utilities opt in to jsdom per file.
+    environment: 'node',
     setupFiles: ['tests/setup.ts']
   }
 })

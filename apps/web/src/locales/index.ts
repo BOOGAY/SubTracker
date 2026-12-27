@@ -1,6 +1,5 @@
 import { computed, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
-import { dateEnUS, dateZhCN, enUS, zhCN } from 'naive-ui'
 import {
   DEFAULT_APP_LOCALE,
   LOCALE_PREFERENCE_STORAGE_KEY,
@@ -57,13 +56,8 @@ export function hydrateAppLocale(locale: AppLocale) {
 }
 
 export function useAppLocale() {
-  const naiveLocale = computed(() => (localeRef.value === 'en-US' ? enUS : zhCN))
-  const naiveDateLocale = computed(() => (localeRef.value === 'en-US' ? dateEnUS : dateZhCN))
-
   return {
     locale: computed(() => localeRef.value),
-    naiveLocale,
-    naiveDateLocale,
     setLocale: setAppLocale
   }
 }

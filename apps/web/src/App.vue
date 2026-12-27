@@ -239,7 +239,11 @@ import {
   NSpace,
   NTag,
   NTooltip,
-  darkTheme
+  darkTheme,
+  dateEnUS,
+  dateZhCN,
+  enUS,
+  zhCN
 } from 'naive-ui'
 import type { MenuOption } from 'naive-ui'
 import {
@@ -272,7 +276,9 @@ const router = useRouter()
 const authStore = useAuthStore()
 const queryClient = useQueryClient()
 const { resolvedTheme, setThemePreference } = useThemePreference()
-const { locale, naiveLocale, naiveDateLocale, setLocale } = useAppLocale()
+const { locale, setLocale } = useAppLocale()
+const naiveLocale = computed(() => (locale.value === 'en-US' ? enUS : zhCN))
+const naiveDateLocale = computed(() => (locale.value === 'en-US' ? dateEnUS : dateZhCN))
 const message = createLocalizedDiscreteMessage()
 const appVersion = __APP_VERSION__
 const mobileMenuVisible = ref(false)
