@@ -34,8 +34,9 @@ export const useAuthStore = defineStore('auth', {
       return result
     },
     async refreshCurrentUser() {
+      const session = this.token
       const result = await api.getCurrentUser()
-      this.setUser(result.user.username, result.user.mustChangePassword)
+      if (session && session === this.token) this.setUser(result.user.username, result.user.mustChangePassword)
       return result.user
     }
   }

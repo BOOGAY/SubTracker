@@ -86,7 +86,8 @@ export default {
       noTags: 'No tags'
     },
     errors: {
-      requestFailed: 'Request failed'
+      requestFailed: 'Request failed',
+      sessionChanged: 'Your session changed. The previous response was ignored.'
     },
     placeholders: {
       noFileSelected: 'No file selected'

@@ -58,19 +58,31 @@ client.interceptors.request.use((request) => {
   }
   request.headers['X-SubTracker-Locale'] = getAppLocale()
   return request
-})
+}, undefined, { synchronous: true })
 
 client.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    // In particular, a pending password change must never sign the user
+    // back in after logout, or populate the next session's settings cache.
+    const sent = response.config.headers.Authorization
+    if (sent && sent !== `Bearer ${getStoredToken()}`) {
+      throw new Error(getMessage(getAppLocale(), 'common.errors.sessionChanged'))
+    }
+    return response
+  },
   (error) => {
-    if (error?.response?.status === 401) {
+    const errorPayload = error?.response?.data?.error
+    // A late response can belong to the login screen or an earlier session.
+    // A rejected current password is also a 401, but the session is still valid.
+    const current = getStoredToken()
+    if (error?.response?.status === 401 && errorPayload?.code !== 'invalid_credentials' &&
+        current && error.config?.headers?.Authorization === `Bearer ${current}`) {
       clearAuthSession()
       if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
         window.location.href = `/login?redirect=${encodeURIComponent(window.location.pathname)}`
       }
     }
 
-    const errorPayload = error?.response?.data?.error
     const fieldErrors = errorPayload?.details?.fieldErrors as Record<string, string[] | undefined> | undefined
     const firstFieldError = fieldErrors
       ? Object.values(fieldErrors).flatMap((messages) => messages ?? []).find(Boolean)
@@ -87,7 +99,7 @@ function unwrap<T>(res: { data: Envelope<T> }): T {
   return res.data.data
 }
 
-const inflightMutationRequests = new Map<string, Promise<unknown>>()
+const inflightMutationRequests = new Map<string, { session: string | null; promise: Promise<unknown> }>()
 
 function stableSerialize(value: unknown): string {
   if (value === null || value === undefined) return String(value)
@@ -103,16 +115,17 @@ function stableSerialize(value: unknown): string {
 
 function withMutationSingleFlight<T>(method: string, url: string, payload: unknown, request: () => Promise<T>) {
   const key = `${method}:${url}:${stableSerialize(payload)}`
-  const existing = inflightMutationRequests.get(key) as Promise<T> | undefined
-  if (existing) {
-    return existing
+  const session = getStoredToken()
+  const existing = inflightMutationRequests.get(key)
+  if (existing && existing.session === session) {
+    return existing.promise as Promise<T>
   }
 
   const inflight = request().finally(() => {
-    inflightMutationRequests.delete(key)
+    if (inflightMutationRequests.get(key)?.promise === inflight) inflightMutationRequests.delete(key)
   })
 
-  inflightMutationRequests.set(key, inflight)
+  inflightMutationRequests.set(key, { session, promise: inflight })
   return inflight
 }
 

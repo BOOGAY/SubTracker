@@ -86,7 +86,8 @@ export default {
       noTags: '未打标签'
     },
     errors: {
-      requestFailed: '请求失败'
+      requestFailed: '请求失败',
+      sessionChanged: '登录状态已变更，已忽略之前的响应。'
     },
     placeholders: {
       noFileSelected: '未选择文件'

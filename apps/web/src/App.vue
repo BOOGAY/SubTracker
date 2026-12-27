@@ -215,6 +215,7 @@
 <script setup lang="ts">
 import { computed, h, onMounted, reactive, ref, watchEffect } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useQueryClient } from '@tanstack/vue-query'
 import { useWindowSize } from '@vueuse/core'
 import {
   NAlert,
@@ -269,6 +270,7 @@ import { createLocalizedDiscreteMessage } from '@/utils/localized-message'
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
+const queryClient = useQueryClient()
 const { resolvedTheme, setThemePreference } = useThemePreference()
 const { locale, naiveLocale, naiveDateLocale, setLocale } = useAppLocale()
 const message = createLocalizedDiscreteMessage()
@@ -390,7 +392,12 @@ function handleLocaleChange(value: string) {
 
 async function logout() {
   authStore.clearSession()
+  defaultPasswordForm.newPassword = ''
+  defaultPasswordForm.confirmPassword = ''
+  mobileMenuVisible.value = false
+  versionUpdateModalVisible.value = false
   await router.replace('/login')
+  queryClient.clear()
 }
 
 async function submitDefaultPasswordChange() {
