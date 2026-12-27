@@ -124,7 +124,7 @@
             </n-grid>
 
             <n-space class="settings-actions settings-actions--wrap" style="margin-top: 12px">
-              <n-button type="primary" @click="saveBasicSettings">
+              <n-button type="primary" :loading="savingBasicSettings" :disabled="refreshingRates" @click="saveBasicSettings">
                 <template #icon>
                   <n-icon><save-outline /></n-icon>
                 </template>
@@ -160,7 +160,7 @@
           </n-descriptions>
 
           <n-space class="settings-actions" style="margin-top: 12px">
-            <n-button @click="refreshRates">
+            <n-button :loading="refreshingRates" :disabled="savingBasicSettings" @click="refreshRates">
               <template #icon>
                 <n-icon><refresh-outline /></n-icon>
               </template>
@@ -838,7 +838,6 @@ import type {
   AppriseConfig,
   AppriseTarget,
   ChangeCredentialsPayload,
-  ExchangeRateSnapshot,
   NotificationTemplateConfig,
   NotificationWebhookSettings,
   Settings
@@ -849,7 +848,7 @@ const appVersion = __APP_VERSION__
 const authStore = useAuthStore()
 const queryClient = useQueryClient()
 const { data: settingsQueryData } = useSettingsQuery()
-const { data: snapshotQueryData } = useExchangeRateSnapshotQuery()
+const { data: snapshot } = useExchangeRateSnapshotQuery()
 const { data: webhookQueryData } = useNotificationWebhookQuery()
 const { width } = useWindowSize()
 const chevronDownOutline = ChevronDownOutline
@@ -995,7 +994,7 @@ const webhookForm = reactive<NotificationWebhookSettings>({
   ignoreSsl: false
 })
 
-const snapshot = ref<ExchangeRateSnapshot | null>(null)
+const refreshingRates = ref(false)
 const aiPromptInput = ref(getDefaultAiPromptByLocale())
 const dashboardSummaryPromptInput = ref(getDefaultAiSummaryPromptByLocale())
 const savingBasicSettings = ref(false)
@@ -1366,14 +1365,6 @@ watch(
 )
 
 watch(
-  snapshotQueryData,
-  (value) => {
-    snapshot.value = value ?? null
-  },
-  { immediate: true }
-)
-
-watch(
   webhookQueryData,
   (value) => {
     if (!value) return
@@ -1397,8 +1388,17 @@ function applySavedSettings(result: Settings) {
   queryClient.setQueryData(SETTINGS_QUERY_KEY, result)
 }
 
+async function refreshConvertedAmounts() {
+  await Promise.all(['calendar-events', 'statistics-overview', 'statistics-budgets'].map(key => {
+    // Discard inactive data so the next visit cannot briefly show old amounts
+    // under a newly selected base currency. Refetch any mounted views.
+    queryClient.removeQueries({ queryKey: [key], type: 'inactive' })
+    return queryClient.invalidateQueries({ queryKey: [key] })
+  }))
+}
+
 async function saveBasicSettings() {
-  if (savingBasicSettings.value) return
+  if (savingBasicSettings.value || refreshingRates.value) return
   savingBasicSettings.value = true
   try {
     const result = await api.updateSettings({
@@ -1419,8 +1419,7 @@ async function saveBasicSettings() {
     targetCurrency.value = settingsForm.baseCurrency.toUpperCase()
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: SETTINGS_QUERY_KEY }),
-      queryClient.invalidateQueries({ queryKey: ['statistics-overview'] }),
-      queryClient.invalidateQueries({ queryKey: ['statistics-budgets'] })
+      refreshConvertedAmounts()
     ])
     await queryClient.invalidateQueries({ queryKey: EXCHANGE_RATE_SNAPSHOT_QUERY_KEY })
   } catch (error) {
@@ -1664,9 +1663,23 @@ function handleAiPresetChange(value: AiProviderPreset) {
 }
 
 async function refreshRates() {
-  snapshot.value = await api.refreshExchangeRates()
-  queryClient.setQueryData(EXCHANGE_RATE_SNAPSHOT_QUERY_KEY, snapshot.value)
-  message.success(t('settings.messages.ratesRefreshed'))
+  if (refreshingRates.value || savingBasicSettings.value) return
+  refreshingRates.value = true
+  const session = authStore.token
+  try {
+    const updated = await api.refreshExchangeRates()
+    if (session !== authStore.token) return
+    // A pending initial GET may finish after this explicit refresh.
+    await queryClient.cancelQueries({ queryKey: EXCHANGE_RATE_SNAPSHOT_QUERY_KEY })
+    if (session !== authStore.token) return
+    queryClient.setQueryData(EXCHANGE_RATE_SNAPSHOT_QUERY_KEY, updated)
+    await refreshConvertedAmounts()
+    if (session === authStore.token) message.success(t('settings.messages.ratesRefreshed'))
+  } catch (error) {
+    if (session === authStore.token) message.error(error instanceof Error ? error.message : t('common.errors.requestFailed'))
+  } finally {
+    refreshingRates.value = false
+  }
 }
 
 function swapConverterCurrencies() {
