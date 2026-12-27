@@ -4,14 +4,8 @@
 
 <script setup lang="ts">
 import { defineAsyncComponent } from 'vue'
-import { use } from 'echarts/core'
-import { CanvasRenderer } from 'echarts/renderers'
-import { BarChart, LineChart, PieChart } from 'echarts/charts'
-import { GridComponent, LegendComponent, TitleComponent, TooltipComponent } from 'echarts/components'
 
-use([CanvasRenderer, BarChart, LineChart, PieChart, TooltipComponent, GridComponent, LegendComponent, TitleComponent])
-
-const VChart = defineAsyncComponent(() => import('vue-echarts'))
+const VChart = defineAsyncComponent(() => import('./chart-renderer'))
 
 defineProps<{ option: Record<string, unknown> }>()
 </script>

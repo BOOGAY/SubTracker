@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 describe('app layout version update brand indicator', () => {
   it('shows update dot and modal entry around the logo brand', () => {
-    const source = readFileSync('src/App.vue', 'utf8')
+    const source = readFileSync('src/components/AuthenticatedLayout.vue', 'utf8')
 
     expect(source).toContain('useVersionUpdateQuery(appVersion)')
     expect(source).toContain('logo__brand-trigger')

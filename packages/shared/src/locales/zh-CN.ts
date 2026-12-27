@@ -787,6 +787,7 @@ export default {
     },
     messages: {
       subscriptionUpdated: '订阅已更新',
+      formLoadFailed: '暂时无法加载订阅表单，请刷新页面后重试',
       subscriptionCreated: '订阅已创建',
       subscriptionSaveFailed: '保存失败：{message}',
       tagCreated: '标签已创建',

@@ -12,7 +12,7 @@
           </template>
           {{ t('subscriptions.actions.tagManagement') }}
         </n-button>
-        <n-button type="primary" @click="openCreate">
+        <n-button type="primary" :loading="loadingForm && !editing" :disabled="loadingForm" @click="openForm(null)">
           <template #icon>
             <n-icon><add-circle-outline /></n-icon>
           </template>
@@ -190,7 +190,9 @@
           <n-space v-if="!batchMode" wrap style="margin-top: 12px">
             <n-button size="small" @click="openDetail(item.id)">{{ t('subscriptions.actions.detail') }}</n-button>
             <n-button size="small" @click="openRecords(item.id)">{{ t('subscriptions.actions.records') }}</n-button>
-            <n-button size="small" @click="openEdit(item)">{{ t('subscriptions.actions.edit') }}</n-button>
+            <n-button size="small" :loading="loadingForm && editing?.id === item.id" :disabled="loadingForm" @click="openForm(item)">
+              {{ t('subscriptions.actions.edit') }}
+            </n-button>
             <n-button
               v-if="item.status === 'active' || item.status === 'expired'"
               size="small"
@@ -269,7 +271,9 @@
       </div>
     </n-card>
 
-    <subscription-form-modal
+    <component
+      v-if="formComponent"
+      :is="formComponent"
       :show="showModal"
       :model="editing"
       :saving="savingSubscription"
@@ -298,7 +302,7 @@
 
 <script setup lang="ts">
 import dayjs from 'dayjs'
-import { computed, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, h, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useWindowSize } from '@vueuse/core'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import {
@@ -333,7 +337,6 @@ import { TAGS_QUERY_KEY, useTagsQuery } from '@/composables/tags-query'
 import TagManageModal from '@/components/TagManageModal.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import SubscriptionDetailDrawer from '@/components/SubscriptionDetailDrawer.vue'
-import SubscriptionFormModal from '@/components/SubscriptionFormModal.vue'
 import SubscriptionPaymentRecordsDrawer from '@/components/SubscriptionPaymentRecordsDrawer.vue'
 import type { PaymentRecord, Subscription, SubscriptionDetail, Tag } from '@/types/api'
 import { resolveLogoUrl } from '@/utils/logo'
@@ -391,7 +394,11 @@ const appliedFilters = reactive({
 })
 
 const sortMode = ref<SortMode>('custom')
+// Defer the form until first use, then keep it mounted for close transitions and reuse.
+const formComponent = shallowRef<typeof import('@/components/SubscriptionFormModal.vue').default>()
+const loadingForm = ref(false)
 const showModal = ref(false)
+let unmounted = false
 const showTagManageModal = ref(false)
 const showDetailDrawer = ref(false)
 const showPaymentDrawer = ref(false)
@@ -769,7 +776,10 @@ const mainColumns = computed(() => [
         default: () => [
           h(NButton, { size: 'small', onClick: () => void openDetail(row.id) }, { default: () => t('subscriptions.actions.detail') }),
           h(NButton, { size: 'small', onClick: () => void openRecords(row.id) }, { default: () => t('subscriptions.actions.records') }),
-          h(NButton, { size: 'small', onClick: () => openEdit(row) }, { default: () => t('subscriptions.actions.edit') }),
+          h(NButton, {
+            size: 'small', disabled: loadingForm.value, loading: loadingForm.value && editing.value?.id === row.id,
+            onClick: () => void openForm(row)
+          }, { default: () => t('subscriptions.actions.edit') }),
           ...(row.status === 'active' || row.status === 'expired'
             ? [h(NButton, {
                 size: 'small', type: 'primary', ghost: true,
@@ -802,6 +812,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   window.removeEventListener('mouseup', resetArmedDrag)
 })
 
@@ -906,13 +917,23 @@ function tagColor(tagId: string) {
   return tag ? { color: tag.color, textColor: '#fff' } : undefined
 }
 
-function openCreate() {
-  editing.value = null
-  showModal.value = true
-}
-
-function openEdit(row: Subscription) {
+async function openForm(row: Subscription | null) {
+  if (loadingForm.value) return
   editing.value = row
+  if (!formComponent.value) {
+    loadingForm.value = true
+    try {
+      const module = await import('@/components/SubscriptionFormModal.vue')
+      if (unmounted) return
+      formComponent.value = module.default
+    } catch {
+      editing.value = null
+      if (!unmounted) message.error(t('subscriptions.messages.formLoadFailed'))
+      return
+    } finally {
+      loadingForm.value = false
+    }
+  }
   showModal.value = true
 }
 

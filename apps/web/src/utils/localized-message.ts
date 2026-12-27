@@ -1,4 +1,4 @@
-import { useMessage, createDiscreteApi } from 'naive-ui'
+import { useMessage } from 'naive-ui'
 
 type MaybeContent = string | (() => string)
 
@@ -22,25 +22,6 @@ export function useLocalizedMessage() {
     },
     info(content: MaybeContent, ...args: unknown[]) {
       return message.info(normalizeContent(content), ...(args as []))
-    }
-  }
-}
-
-export function createLocalizedDiscreteMessage() {
-  const { message } = createDiscreteApi(['message'])
-
-  return {
-    success(content: string) {
-      return message.success(content)
-    },
-    error(content: string) {
-      return message.error(content)
-    },
-    warning(content: string) {
-      return message.warning(content)
-    },
-    info(content: string) {
-      return message.info(content)
     }
   }
 }

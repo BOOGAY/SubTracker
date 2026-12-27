@@ -786,6 +786,7 @@ export default {
     },
     messages: {
       subscriptionUpdated: 'Subscription updated',
+      formLoadFailed: 'Unable to load the subscription form. Refresh the page and try again.',
       subscriptionCreated: 'Subscription created',
       subscriptionSaveFailed: 'Failed to save: {message}',
       tagCreated: 'Tag created',

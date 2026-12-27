@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 describe('app layout sidebar behavior', () => {
   it('keeps desktop sidebar fixed and menu independently scrollable', () => {
-    const source = readFileSync('src/App.vue', 'utf8')
+    const source = readFileSync('src/components/AuthenticatedLayout.vue', 'utf8')
     const globalStyle = readFileSync('src/style.css', 'utf8')
     const html = readFileSync('index.html', 'utf8')
 
