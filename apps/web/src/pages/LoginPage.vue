@@ -82,8 +82,9 @@ import { useRoute, useRouter } from 'vue-router'
 import { NButton, NCard, NCheckbox, NCollapseTransition, NForm, NFormItem, NIcon, NInput } from 'naive-ui'
 import brandLogoUrl from '@/assets/brand-logo.png'
 import { api } from '@/composables/api'
-import { hydrateAppLocale, t } from '@/locales'
+import { t } from '@/locales'
 import { useAuthStore } from '@/stores/auth'
+import { isPageOnlySession, isRememberedSession } from '@/utils/auth-storage'
 import { validateLoginForm } from '@/utils/login-validation'
 import { useLocalizedMessage } from '@/utils/localized-message'
 
@@ -113,8 +114,7 @@ const forgotPasswordForm = reactive({
 
 onMounted(async () => {
   try {
-    const [options, localeResponse] = await Promise.all([api.getLoginOptions(), api.getAppLocale()])
-    hydrateAppLocale(localeResponse.locale)
+    const options = await api.getLoginOptions()
     rememberSessionDays.value = options.rememberSessionDays
     forgotPasswordEnabled.value = options.forgotPasswordEnabled
   } catch {
@@ -134,13 +134,20 @@ async function submit() {
 
   try {
     submitting.value = true
+    const remember = form.rememberMe
     await authStore.login(
       form.username,
       form.password,
-      form.rememberMe,
-      form.rememberMe ? rememberSessionDays.value : undefined
+      remember,
+      remember ? rememberSessionDays.value : undefined
     )
-    message.success(t('auth.success.login'))
+    if (isPageOnlySession()) {
+      message.warning(t('login.pageOnly'))
+    } else if (remember && !isRememberedSession()) {
+      message.warning(t('login.tabOnly'))
+    } else {
+      message.success(t('auth.success.login'))
+    }
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/dashboard'
     await router.replace(redirect)
   } catch (error) {

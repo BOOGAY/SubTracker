@@ -84,7 +84,7 @@ Default credentials:
 - **Logos and assets**: upload logos, reuse saved local logos, search online, and preserve or match logos during Wallos ZIP imports when possible.
 - **Backup and migration**: import Wallos JSON, SQLite, and ZIP backups, and export, inspect, import, or restore native SubTracker ZIP backups.
 - **Multi-currency tools**: maintain exchange-rate data, convert values into the base currency, and use the built-in currency converter.
-- **Login and session controls**: support remember-me sessions, default-password change reminders, and rate limiting after repeated login failures.
+- **Login and session controls** include remembered sessions, default-password change reminders, and rate limiting after repeated login failures. If the browser blocks persistent storage, a remembered login falls back to tab storage. If both are blocked, refreshing the page ends the session. A message after login indicates which fallback was used.
 - **Interface**: support Simplified Chinese and English, light, dark, and system themes, with a sticky desktop sidebar and independently scrollable content.
 
 ## Renewals and payment history

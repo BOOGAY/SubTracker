@@ -26,7 +26,8 @@
             <span>{{ themeToggleTooltip }}</span>
           </n-tooltip>
           <n-select
-            v-model:value="currentLocale"
+            :value="locale"
+            :disabled="savingLocale"
             size="small"
             :options="localeOptions"
             class="locale-select"
@@ -97,7 +98,8 @@
           </n-tooltip>
           <n-select
             v-if="!siderCollapsed"
-            v-model:value="currentLocale"
+            :value="locale"
+            :disabled="savingLocale"
             size="small"
             :options="localeOptions"
             class="locale-select"
@@ -207,7 +209,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, reactive, ref, shallowRef, watchEffect } from 'vue'
+import { computed, h, reactive, ref, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useQueryClient } from '@tanstack/vue-query'
 import { useWindowSize } from '@vueuse/core'
@@ -304,7 +306,7 @@ const isMobile = computed(() => width.value < 960)
 const isCompact = computed(() => width.value < 640)
 const contentStyle = computed(() => (isMobile.value ? 'padding: 12px;' : 'padding: 20px 24px;'))
 const themePreferenceIcon = computed(() => (resolvedTheme.value === 'dark' ? MoonOutline : SunnyOutline))
-const currentLocale = ref(locale.value)
+const savingLocale = ref(false)
 const localeOptions = computed(() => [
   { label: t('common.locales.zhCN'), value: 'zh-CN' },
   { label: t('common.locales.enUS'), value: 'en-US' }
@@ -315,10 +317,6 @@ const themeToggleTooltip = computed(() => {
   return t('app.theme.current', { current: currentLabel, next: nextLabel })
 })
 const hasVersionUpdate = computed(() => Boolean(versionUpdateState.value?.hasUpdate))
-
-watchEffect(() => {
-  currentLocale.value = locale.value
-})
 
 function handleMenuClick(key: string) {
   router.push(key)
@@ -334,18 +332,23 @@ function cycleThemePreference() {
   setThemePreference(nextTheme)
 }
 
-function handleLocaleChange(value: string) {
+async function handleLocaleChange(value: string) {
+  if (savingLocale.value || value === locale.value) return
   const nextLocale = value as 'zh-CN' | 'en-US'
   const previousLocale = locale.value
+  const session = authStore.token
+  savingLocale.value = true
   setLocale(nextLocale)
-  void (async () => {
-    try {
-      await api.setAppLocale(nextLocale)
-    } catch (error) {
+  try {
+    await api.setAppLocale(nextLocale)
+  } catch (error) {
+    if (authStore.token === session && locale.value === nextLocale) {
       setLocale(previousLocale)
       message.error(error instanceof Error ? error.message : t('common.errors.requestFailed'))
     }
-  })()
+  } finally {
+    savingLocale.value = false
+  }
 }
 
 async function logout() {

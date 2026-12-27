@@ -26,29 +26,11 @@ watchEffect(() => {
   document.documentElement.dataset.theme = resolvedTheme.value
 })
 
-onMounted(async () => {
-  await Promise.allSettled([
-    (async () => {
-      try {
-        const { locale: resolvedLocale } = await api.getAppLocale()
-        if (resolvedLocale !== locale.value) {
-          hydrateAppLocale(resolvedLocale)
-        }
-      } catch {
-        // Ignore bootstrap locale sync failure and keep cached/browser locale.
-      }
-    })(),
-    (async () => {
-      if (!authStore.isAuthenticated) {
-        return
-      }
-
-      try {
-        await authStore.refreshCurrentUser()
-      } catch {
-        // handled by axios interceptor
-      }
-    })()
-  ])
+onMounted(() => {
+  void hydrateAppLocale(api.getAppLocale)
+  if (authStore.isAuthenticated) {
+    // Authentication failures are handled by the API interceptor.
+    void authStore.refreshCurrentUser().catch(() => {})
+  }
 })
 </script>

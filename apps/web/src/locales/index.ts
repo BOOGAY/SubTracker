@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import { createI18n } from 'vue-i18n'
+import { readPreference, writePreference } from '@/utils/browser-storage'
 import {
   DEFAULT_APP_LOCALE,
   LOCALE_PREFERENCE_STORAGE_KEY,
@@ -15,12 +16,12 @@ const messages = sharedMessages
 function readStoredLocalePreference(): AppLocale {
   if (typeof window === 'undefined') return DEFAULT_APP_LOCALE
 
-  const stored = window.localStorage.getItem(LOCALE_PREFERENCE_STORAGE_KEY)
+  const stored = readPreference(LOCALE_PREFERENCE_STORAGE_KEY)
   if (stored) {
     return normalizeAppLocale(stored, DEFAULT_APP_LOCALE)
   }
 
-  return normalizeAppLocale(window.navigator.language, DEFAULT_APP_LOCALE)
+  return normalizeAppLocale(window.navigator?.language, DEFAULT_APP_LOCALE)
 }
 
 const localeRef = ref<AppLocale>(readStoredLocalePreference())
@@ -32,27 +33,24 @@ export const i18n = createI18n({
   messages
 })
 
-function syncLocale(locale: AppLocale) {
-  localeRef.value = locale
-  i18n.global.locale.value = locale
-}
-
-function persistLocalePreference(locale: AppLocale) {
-  if (typeof window !== 'undefined') {
-    window.localStorage.setItem(LOCALE_PREFERENCE_STORAGE_KEY, locale)
-  }
-}
+let localeRevision = 0
 
 export function setAppLocale(locale: AppLocale) {
   const normalized = normalizeAppLocale(locale, DEFAULT_APP_LOCALE)
-  syncLocale(normalized)
-  persistLocalePreference(normalized)
+  localeRevision++
+  localeRef.value = normalized
+  i18n.global.locale.value = normalized
+  writePreference(LOCALE_PREFERENCE_STORAGE_KEY, normalized)
 }
 
-export function hydrateAppLocale(locale: AppLocale) {
-  const normalized = normalizeAppLocale(locale, DEFAULT_APP_LOCALE)
-  syncLocale(normalized)
-  persistLocalePreference(normalized)
+export async function hydrateAppLocale(load: () => Promise<{ locale: AppLocale }>) {
+  const revision = ++localeRevision
+  try {
+    const { locale } = await load()
+    if (revision === localeRevision) setAppLocale(locale)
+  } catch {
+    // The cached or browser locale remains usable while the server is unavailable.
+  }
 }
 
 export function useAppLocale() {

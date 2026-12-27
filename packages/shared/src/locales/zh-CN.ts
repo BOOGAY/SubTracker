@@ -171,6 +171,8 @@ export default {
     subtitle: '请输入您的用户名和密码',
     rememberMe: '记住我',
     rememberMeDays: '（{days} 天）',
+    pageOnly: '已登录。浏览器存储不可用，刷新后可能需要重新登录。',
+    tabOnly: '已登录。浏览器无法长期记住登录状态，仅在当前标签页有效。',
     forgotPassword: '忘记密码',
     collapseForgotPassword: '收起找回密码',
     sendCode: '发送验证码',

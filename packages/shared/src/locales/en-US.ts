@@ -171,6 +171,8 @@ export default {
     subtitle: 'Enter your username and password',
     rememberMe: 'Remember me',
     rememberMeDays: '({days} days)',
+    pageOnly: 'Signed in. Browser storage is unavailable. You may need to sign in again after refreshing.',
+    tabOnly: 'Signed in for this tab only. Your browser could not remember this login.',
     forgotPassword: 'Forgot password',
     collapseForgotPassword: 'Hide password reset',
     sendCode: 'Send code',

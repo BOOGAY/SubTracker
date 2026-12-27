@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import { usePreferredDark } from '@vueuse/core'
+import { readPreference, writePreference } from '@/utils/browser-storage'
 
 export type ThemePreference = 'light' | 'dark' | 'system'
 
@@ -10,8 +11,7 @@ function normalizeThemePreference(value: unknown): ThemePreference {
 }
 
 function readStoredThemePreference(): ThemePreference {
-  if (typeof window === 'undefined') return 'system'
-  return normalizeThemePreference(window.localStorage.getItem(THEME_PREFERENCE_STORAGE_KEY))
+  return normalizeThemePreference(readPreference(THEME_PREFERENCE_STORAGE_KEY))
 }
 
 const themePreferenceRef = ref<ThemePreference>(readStoredThemePreference())
@@ -25,9 +25,7 @@ export function useThemePreference() {
   function setThemePreference(value: ThemePreference) {
     const normalized = normalizeThemePreference(value)
     themePreferenceRef.value = normalized
-    if (typeof window !== 'undefined') {
-      window.localStorage.setItem(THEME_PREFERENCE_STORAGE_KEY, normalized)
-    }
+    writePreference(THEME_PREFERENCE_STORAGE_KEY, normalized)
   }
 
   return {
