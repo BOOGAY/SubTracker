@@ -1,6 +1,7 @@
+import { calendarDayDifference, shiftCalendarDate } from '../utils/calendar-interval'
 import { addInterval } from '../utils/date'
 import { convertAmount } from '../utils/money'
-import { endOfDayDateInTimezone, startOfDayDateInTimezone, toTimezonedDayjs } from '../utils/timezone'
+import { formatDateInTimezone } from '../utils/timezone'
 
 type PaymentRecordLike = {
   amount: number
@@ -26,10 +27,6 @@ export type SubscriptionRemainingValueSummary = {
   remainingRatio: number
   remainingValue: number
   remainingValueCurrency: string
-}
-
-function clamp(value: number, min: number, max: number) {
-  return Math.min(Math.max(value, min), max)
 }
 
 function selectAlignedPaymentRecord(subscription: SubscriptionLike, paymentRecords: PaymentRecordLike[]) {
@@ -94,30 +91,12 @@ export function calculateSubscriptionRemainingValue(
     timezone
   )
 
-  const cycleStartDay = startOfDayDateInTimezone(currentCycleStart, timezone)
-  const nominalCycleEnd = addInterval(currentCycleStart, subscription.billingIntervalCount, subscription.billingIntervalUnit, timezone)
-  const packageEndDay = endOfDayDateInTimezone(nominalCycleEnd, timezone)
-  const actualCycleEndDay = endOfDayDateInTimezone(currentCycleEnd, timezone)
-  const totalCycleDays = Math.max(
-    toTimezonedDayjs(packageEndDay, timezone).diff(toTimezonedDayjs(cycleStartDay, timezone), 'day') + 1,
-    1
-  )
-
-  let remainingDays = 0
-  const localNow = toTimezonedDayjs(now, timezone)
-  const remainingDaysAnchor = localNow.add(1, 'day')
-
-  if (!localNow.isAfter(toTimezonedDayjs(actualCycleEndDay, timezone))) {
-    remainingDays = Math.max(
-      toTimezonedDayjs(actualCycleEndDay, timezone).diff(
-        toTimezonedDayjs(startOfDayDateInTimezone(remainingDaysAnchor.toDate(), timezone), timezone),
-        'day'
-      ) + 1,
-      0
-    )
-  }
-
-  const normalizedRemainingDays = Math.max(remainingDays, 0)
+  const cycleStartDay = formatDateInTimezone(currentCycleStart, timezone)
+  const actualEndDay = formatDateInTimezone(currentCycleEnd, timezone)
+  const packageEndDay = shiftCalendarDate(cycleStartDay, subscription.billingIntervalCount, subscription.billingIntervalUnit)
+  // The package includes both endpoints. Remaining days exclude today.
+  const totalCycleDays = Math.max(calendarDayDifference(packageEndDay, cycleStartDay) + 1, 1)
+  const normalizedRemainingDays = Math.max(calendarDayDifference(actualEndDay, formatDateInTimezone(now, timezone)), 0)
   const remainingRatio = Number((normalizedRemainingDays / totalCycleDays).toFixed(4))
   const remainingValueCurrency = options?.baseCurrency?.toUpperCase() || cycleCurrency
   const rawRemainingValue = Number(Math.max(cycleAmount * remainingRatio, 0).toFixed(2))
@@ -133,8 +112,8 @@ export function calculateSubscriptionRemainingValue(
       : rawRemainingValue
 
   return {
-    currentCycleStartDate: toTimezonedDayjs(currentCycleStart, timezone).format('YYYY-MM-DD'),
-    currentCycleEndDate: toTimezonedDayjs(currentCycleEnd, timezone).format('YYYY-MM-DD'),
+    currentCycleStartDate: cycleStartDay,
+    currentCycleEndDate: actualEndDay,
     remainingDays: normalizedRemainingDays,
     remainingRatio,
     remainingValue,

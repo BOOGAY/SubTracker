@@ -4,6 +4,23 @@ import type { BillingIntervalUnit } from '@subtracker/shared'
 
 dayjs.extend(utc)
 
+function checkedDay(value: dayjs.Dayjs) {
+  if (!value.isValid() || value.year() < 1 || value.year() > 9999) throw new RangeError('Calendar date out of range')
+  return value.format('YYYY-MM-DD')
+}
+
+// Only the target day is converted back to a business timezone. Reusing the
+// start day's UTC offset can put an autumn renewal on the previous date.
+export function shiftCalendarDate(startDay: string, count: number, unit: BillingIntervalUnit) {
+  if (!Number.isSafeInteger(count)) throw new RangeError('Invalid calendar interval')
+  const start = dayjs.utc(startDay)
+  return checkedDay(unit === 'quarter' ? start.add(count * 3, 'month') : start.add(count, unit))
+}
+
+export function calendarDayDifference(endDay: string, startDay: string) {
+  return dayjs.utc(endDay).diff(dayjs.utc(startDay), 'day')
+}
+
 // Inputs are calendar days, not instants. Do all arithmetic without a host
 // timezone or DST offset. Advance at least once and include the minimum day.
 export function nextCalendarDate(startDay: string, count: number, unit: BillingIntervalUnit, minimumDay: string) {
@@ -22,6 +39,5 @@ export function nextCalendarDate(startDay: string, count: number, unit: BillingI
     next = start.add(months, 'month')
     while (next.isValid() && next.isBefore(minimum)) next = next.add(months, 'month')
   }
-  if (!next.isValid() || next.year() > 9999) throw new RangeError('Calendar date out of range')
-  return next.format('YYYY-MM-DD')
+  return checkedDay(next)
 }

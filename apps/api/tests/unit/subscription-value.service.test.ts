@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { calculateSubscriptionRemainingValue } from '../../src/services/subscription-value.service'
 
 describe('subscription remaining value', () => {
+  it('counts tomorrow exactly once when clocks change overnight', () => {
+    const summary = calculateSubscriptionRemainingValue({
+      amount: 20, currency: 'USD', billingIntervalCount: 1, billingIntervalUnit: 'day',
+      startDate: new Date('2026-10-01T04:00:00Z'), nextRenewalDate: new Date('2026-11-02T05:00:00Z')
+    }, [], new Date('2026-11-01T04:15:00Z'), 'America/New_York')
+    expect(summary).toMatchObject({ currentCycleStartDate: '2026-11-01', remainingDays: 1, remainingRatio: 0.5 })
+  })
   const timezone = 'Asia/Shanghai'
 
   it('uses aligned payment record when available', () => {

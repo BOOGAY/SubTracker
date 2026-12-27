@@ -12,6 +12,11 @@ import {
 } from '../../src/utils/timezone'
 
 describe('timezone utils', () => {
+  it('treats a calendar filter as a local day during the repeated hour', () => {
+    expect(startOfDayDateInTimezone('2026-11-01', 'America/New_York')).toEqual(new Date('2026-11-01T04:00:00Z'))
+    expect(endOfDayDateInTimezone('2026-11-01', 'America/New_York')).toEqual(new Date('2026-11-02T04:59:59.999Z'))
+  })
+
   it('normalizes invalid timezones and keeps valid ones', () => {
     expect(normalizeAppTimezone('Asia/Shanghai')).toBe('Asia/Shanghai')
     expect(normalizeAppTimezone('Mars/Olympus')).toBe(DEFAULT_APP_TIMEZONE)
