@@ -9,7 +9,6 @@ import { DEFAULT_TIMEZONE } from '@subtracker/shared'
 import type {
   AppLocale,
   BillingIntervalUnit,
-  SubscriptionStatus,
   WallosImportCommitInput,
   WallosImportCommitResultDto,
   WallosImportInspectInput,
@@ -19,12 +18,15 @@ import type {
 } from '@subtracker/shared'
 import { DEFAULT_APP_LOCALE, getMessage } from '@subtracker/shared'
 import { prisma } from '../db'
-import { addInterval } from '../utils/date'
+import { parseWallosDate, wallosSchedule } from './wallos-schedule'
+import { parseWallosDbPrice, parseWallosPrice } from './wallos-price'
 import { formatDateInTimezone, normalizeAppTimezone, parseDateInTimezone } from '../utils/timezone'
 import { getAppSettings } from './settings.service'
 import { appendSubscriptionOrders } from './subscription-order.service'
 import { saveImportedLogoBuffer } from './logo.service'
 import { logoStorage } from './logo-storage'
+
+export { mapWallosSubscriptionStatus, resolveWallosEffectiveNextPayment } from './wallos-schedule'
 
 const REQUIRED_TABLES = ['subscriptions', 'categories', 'currencies', 'cycles', 'frequencies'] as const
 const IMPORT_TOKEN_TTL_MS = 15 * 60 * 1000
@@ -70,12 +72,24 @@ type WallosSubscriptionRow = {
   currency_code: string | null
   category_id: number | null
   category_name: string | null
-  cycle_days: number | null
+  cycle_days: number | string | null
   frequency_name: number | null
   category_sort_order: number | null
 }
 
 type WallosJsonRow = Record<string, unknown>
+
+const jsonFields = ['Name', 'Price', 'Next Payment', 'Payment Cycle', 'Cancellation Date', 'Active',
+  'State', 'Renewal', 'Category', 'Notes', 'URL', 'Notifications']
+
+function isWallosJsonRow(value: unknown): value is WallosJsonRow {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  // Unknown export metadata may be nested. Only read scalar fields we use.
+  return jsonFields.every(key => {
+    const field = (value as WallosJsonRow)[key]
+    return field == null || typeof field !== 'object'
+  })
+}
 
 type ZipLogoAsset = {
   filename: string
@@ -168,22 +182,6 @@ function normalizeWallosTagName(name: string | null | undefined) {
   return value
 }
 
-function parseDate(value: unknown) {
-  if (value === null || value === undefined || value === '' || value === 0) return null
-
-  if (typeof value === 'number') {
-    const date = new Date(value * 1000)
-    return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 10)
-  }
-
-  const text = String(value).trim()
-  if (!text) return null
-
-  const date = new Date(text)
-  if (Number.isNaN(date.getTime())) return null
-  return date.toISOString().slice(0, 10)
-}
-
 function detectImportFileType(input: WallosImportInspectInput, buffer: Buffer): ImportFileType {
   const filename = input.filename.toLowerCase()
   const trimmed = buffer.toString('utf8', 0, Math.min(buffer.length, 80)).trimStart()
@@ -205,14 +203,19 @@ function decodeDatabase(input: WallosImportInspectInput, locale: AppLocale = DEF
   return buffer
 }
 
+function validInterval(value: number) {
+  return Number.isInteger(value) && value > 0 && value <= 2147483647
+}
+
 export function mapWallosBillingInterval(
-  days: number | null | undefined,
+  cycleDays: number | string | null | undefined,
   frequency: number | null | undefined,
   locale: AppLocale = DEFAULT_APP_LOCALE
 ) {
-  const freq = Math.max(Number(frequency || 1), 1)
+  const days = Number(cycleDays)
+  const freq = Number(frequency ?? 1)
 
-  if (!days) {
+  if (!days || !validInterval(days) || !validInterval(freq) || !validInterval(days * freq)) {
     return {
       billingIntervalCount: 1,
       billingIntervalUnit: 'month' as BillingIntervalUnit,
@@ -241,69 +244,6 @@ export function mapWallosBillingInterval(
     billingIntervalUnit: 'day' as BillingIntervalUnit,
     warning: getMessage(locale, 'api.errors.wallosWarnings.cycleDaysFallback', { days, mappedDays: days * freq })
   }
-}
-
-export function resolveWallosEffectiveNextPayment(input: {
-  nextPayment?: string | null
-  autoRenew?: boolean | null
-  billingIntervalCount?: number | null
-  billingIntervalUnit?: BillingIntervalUnit | null
-  inactive?: number | boolean | null
-  cancellationDate?: string | null
-  today?: Date | string
-  sourceTimezone?: string
-}) {
-  const parsedNextPayment = parseDate(input.nextPayment)
-  if (!parsedNextPayment) return null
-
-  const sourceTimezone = normalizeAppTimezone(input.sourceTimezone)
-  let effectiveDate = parsedNextPayment
-  const today = formatDateInTimezone(input.today ?? new Date(), sourceTimezone)
-  const canAutoAdvance =
-    Boolean(input.autoRenew) &&
-    !input.inactive &&
-    !parseDate(input.cancellationDate) &&
-    Number(input.billingIntervalCount) > 0 &&
-    input.billingIntervalUnit
-
-  if (!canAutoAdvance) {
-    return effectiveDate
-  }
-
-  let guard = 0
-  while (effectiveDate < today && guard < 3660) {
-    effectiveDate = formatDateInTimezone(
-      addInterval(effectiveDate, Number(input.billingIntervalCount), input.billingIntervalUnit as BillingIntervalUnit, sourceTimezone),
-      sourceTimezone
-    )
-    guard += 1
-  }
-
-  return effectiveDate
-}
-
-export function mapWallosSubscriptionStatus(input: {
-  inactive?: number | null
-  cancellationDate?: string | null
-  nextPayment?: string | null
-  autoRenew?: boolean | null
-  billingIntervalCount?: number | null
-  billingIntervalUnit?: BillingIntervalUnit | null
-  today?: Date | string
-  sourceTimezone?: string
-}) {
-  if (input.inactive) return 'paused' as SubscriptionStatus
-  if (parseDate(input.cancellationDate)) return 'cancelled' as SubscriptionStatus
-
-  const nextPayment = resolveWallosEffectiveNextPayment(input)
-  if (nextPayment) {
-    const today = formatDateInTimezone(input.today ?? new Date(), normalizeAppTimezone(input.sourceTimezone))
-    if (nextPayment < today) {
-      return 'expired' as SubscriptionStatus
-    }
-  }
-
-  return 'active' as SubscriptionStatus
 }
 
 export function resolveWallosNotifyDays(input: {
@@ -407,41 +347,6 @@ function extractZipImport(buffer: Buffer, locale: AppLocale = DEFAULT_APP_LOCALE
   }
 }
 
-function parsePriceString(input: unknown, locale: AppLocale = DEFAULT_APP_LOCALE) {
-  const text = String(input ?? '').trim()
-  if (!text) {
-    return { amount: 0, currency: 'CNY', warning: getMessage(locale, 'api.errors.wallosWarnings.priceEmptyFallback') }
-  }
-
-  const normalized = text.replace(/,/g, '')
-  const amountMatch = normalized.match(/-?\d+(?:\.\d+)?/)
-  const amount = amountMatch ? Number(amountMatch[0]) : 0
-
-  let currency = 'CNY'
-  if (/¥|yuan|cny|rmb/i.test(normalized)) currency = 'CNY'
-  else if (/\$|usd|dollar/i.test(normalized)) currency = 'USD'
-  else if (/€|eur/i.test(normalized)) currency = 'EUR'
-  else if (/£|gbp/i.test(normalized)) currency = 'GBP'
-  else if (/jpy|yen|￥/i.test(normalized)) currency = 'JPY'
-
-  let warning: string | null = null
-  if (!amountMatch) {
-    warning = getMessage(locale, 'api.errors.wallosWarnings.priceParseFallback', { text, currency })
-  } else if (/\$/.test(normalized) && !/usd|dollar/i.test(normalized)) {
-    warning = getMessage(locale, 'api.errors.wallosWarnings.priceCurrencyAmbiguousUsd', { text })
-  } else if (/¥/.test(normalized) && !/yuan|cny|rmb/i.test(normalized)) {
-    warning = getMessage(locale, 'api.errors.wallosWarnings.priceCurrencyAmbiguousCny', { text })
-  } else if (!/[a-z￥¥€£$]/i.test(normalized)) {
-    warning = getMessage(locale, 'api.errors.wallosWarnings.priceCurrencyMissing', { text })
-  }
-
-  return {
-    amount: Number.isFinite(amount) ? amount : 0,
-    currency,
-    warning
-  }
-}
-
 function normalizeWallosWebsiteUrl(input: unknown, locale: AppLocale = DEFAULT_APP_LOCALE) {
   const raw = String(input ?? '')
     .replace(/&amp;/g, '&')
@@ -495,7 +400,7 @@ function parsePaymentCycle(input: unknown, locale: AppLocale = DEFAULT_APP_LOCAL
     annually: { count: 1, unit: 'year' }
   }
 
-  if (directMap[normalized]) {
+  if (Object.hasOwn(directMap, normalized)) {
     return {
       billingIntervalCount: directMap[normalized].count,
       billingIntervalUnit: directMap[normalized].unit,
@@ -504,7 +409,7 @@ function parsePaymentCycle(input: unknown, locale: AppLocale = DEFAULT_APP_LOCAL
   }
 
   const everyMatch = normalized.match(/^every\s+(\d+)\s+(day|days|week|weeks|month|months|quarter|quarters|year|years)$/i)
-  if (everyMatch) {
+  if (everyMatch && validInterval(Number(everyMatch[1]))) {
     const count = Number(everyMatch[1])
     const unitRaw = everyMatch[2].toLowerCase()
     const unitMap: Record<string, BillingIntervalUnit> = {
@@ -534,74 +439,6 @@ function parsePaymentCycle(input: unknown, locale: AppLocale = DEFAULT_APP_LOCAL
   }
 }
 
-function mapJsonStatus(row: WallosJsonRow, today?: Date | string, sourceTimezone?: string) {
-  const active = String(row.Active ?? '').trim().toLowerCase()
-  const state = String(row.State ?? '').trim().toLowerCase()
-  const cancellationDate = parseDate(row['Cancellation Date'])
-  const nextPayment = parseDate(row['Next Payment'])
-  const cycle = parsePaymentCycle(row['Payment Cycle'])
-  const autoRenew = mapJsonAutoRenew(row)
-
-  if (cancellationDate) return 'cancelled' as SubscriptionStatus
-  if (active === 'no' || state === 'disabled') return 'paused' as SubscriptionStatus
-
-  if (nextPayment) {
-    const effectiveNextPayment = resolveWallosEffectiveNextPayment({
-      nextPayment,
-      autoRenew,
-      billingIntervalCount: cycle.billingIntervalCount,
-      billingIntervalUnit: cycle.billingIntervalUnit,
-      inactive: active === 'no' || state === 'disabled',
-      cancellationDate,
-      today,
-      sourceTimezone
-    })
-    const todayDate = formatDateInTimezone(today ?? new Date(), normalizeAppTimezone(sourceTimezone))
-    if (effectiveNextPayment && effectiveNextPayment < todayDate) {
-      return 'expired' as SubscriptionStatus
-    }
-  }
-
-  return 'active' as SubscriptionStatus
-}
-
-function resolveJsonEffectiveNextPayment(row: WallosJsonRow, today?: Date | string, sourceTimezone?: string) {
-  const nextPayment = parseDate(row['Next Payment'])
-  if (!nextPayment) return null
-
-  const active = String(row.Active ?? '').trim().toLowerCase()
-  const state = String(row.State ?? '').trim().toLowerCase()
-  const cycle = parsePaymentCycle(row['Payment Cycle'])
-  return resolveWallosEffectiveNextPayment({
-    nextPayment,
-    autoRenew: mapJsonAutoRenew(row),
-    billingIntervalCount: cycle.billingIntervalCount,
-    billingIntervalUnit: cycle.billingIntervalUnit,
-    inactive: active === 'no' || state === 'disabled',
-    cancellationDate: parseDate(row['Cancellation Date']),
-    today,
-    sourceTimezone
-  })
-}
-
-function resolveDbEffectiveNextPayment(
-  row: WallosSubscriptionRow,
-  mappedInterval: { billingIntervalCount: number; billingIntervalUnit: BillingIntervalUnit },
-  today?: Date | string,
-  sourceTimezone?: string
-) {
-  return resolveWallosEffectiveNextPayment({
-    nextPayment: row.next_payment,
-    autoRenew: Boolean(row.auto_renew),
-    billingIntervalCount: mappedInterval.billingIntervalCount,
-    billingIntervalUnit: mappedInterval.billingIntervalUnit,
-    inactive: row.inactive,
-    cancellationDate: row.cancellation_date,
-    today,
-    sourceTimezone
-  })
-}
-
 function pushRowWarning(warnings: string[], rowWarnings: string[], prefix: string, warning: string | null | undefined) {
   if (!warning) return
   warnings.push(`${prefix} ${warning}`)
@@ -612,17 +449,14 @@ function buildJsonStartDateWarning(locale: AppLocale = DEFAULT_APP_LOCALE) {
   return getMessage(locale, 'api.errors.wallosWarnings.jsonStartDateFallback')
 }
 
-function buildJsonDerivedWarnings(row: WallosJsonRow, locale: AppLocale = DEFAULT_APP_LOCALE) {
+function buildJsonDerivedWarnings(row: WallosJsonRow, locale: AppLocale) {
   const warnings: string[] = []
-  const price = parsePriceString(row.Price, locale)
-  if (price.warning) warnings.push(price.warning)
   const cycle = parsePaymentCycle(row['Payment Cycle'], locale)
   if (cycle.warning) warnings.push(cycle.warning)
   warnings.push(buildJsonStartDateWarning(locale))
   const normalizedUrl = normalizeWallosWebsiteUrl(row.URL, locale)
   if (normalizedUrl.warning) warnings.push(normalizedUrl.warning)
   return {
-    price,
     cycle,
     normalizedUrl,
     warnings
@@ -630,7 +464,7 @@ function buildJsonDerivedWarnings(row: WallosJsonRow, locale: AppLocale = DEFAUL
 }
 
 function buildJsonPreview(
-  rows: WallosJsonRow[],
+  rows: unknown[],
   settings: WallosPreviewSettings,
   sourceTimezone: string,
   locale: AppLocale = DEFAULT_APP_LOCALE
@@ -639,20 +473,34 @@ function buildJsonPreview(
   const previewSubscriptions: WallosImportSubscriptionPreviewDto[] = []
   const tags = buildTagCollection()
   let skippedSubscriptions = 0
+  const today = formatDateInTimezone(new Date(), sourceTimezone)
 
   rows.forEach((row, index) => {
-    const name = String(row.Name ?? '').trim()
-    const nextPayment = parseDate(row['Next Payment'])
-    if (!name || !nextPayment) {
+    const skip = (message?: string) => {
       skippedSubscriptions += 1
-      warnings.push(getMessage(locale, 'api.errors.wallosWarnings.jsonMissingRequiredSkipped', { index: index + 1 }))
-      return
+      warnings.push(message ?? getMessage(locale, 'api.errors.wallosWarnings.jsonMissingRequiredSkipped', { index: index + 1 }))
     }
+    if (!isWallosJsonRow(row)) return skip(getMessage(locale, 'api.errors.wallosWarnings.jsonInvalidRow', { index: index + 1 }))
+    const name = typeof row.Name === 'string' ? row.Name.trim() : ''
+    if (!name) return skip()
+    const price = parseWallosPrice(row.Price, settings.baseCurrency, locale)
+    if (!price) return skip(getMessage(locale, 'api.errors.wallosWarnings.priceInvalidSkipped', {
+      row: `json#${index + 1}`, text: String(row.Price).slice(0, 100)
+    }))
 
     const tagName = normalizeWallosTagName(String(row.Category ?? ''))
     const rowWarnings: string[] = []
     const derived = buildJsonDerivedWarnings(row, locale)
+    const autoRenew = mapJsonAutoRenew(row)
+    const cancellationDate = parseWallosDate(row['Cancellation Date'], sourceTimezone)
+    const disabled = String(row.Active).trim().toLowerCase() === 'no' || String(row.State).trim().toLowerCase() === 'disabled'
+    const schedule = wallosSchedule({
+      ...derived.cycle, autoRenew, nextPayment: row['Next Payment'], today, sourceTimezone,
+      cancellationDate, inactive: disabled && !cancellationDate
+    })
+    if (!schedule.original || !schedule.next) return skip()
 
+    pushRowWarning(warnings, rowWarnings, `json#${index + 1}`, price.warning)
     derived.warnings.forEach((warning) => {
       pushRowWarning(warnings, rowWarnings, `json#${index + 1}`, warning)
     })
@@ -664,14 +512,14 @@ function buildJsonPreview(
     previewSubscriptions.push({
       sourceId: index + 1,
       name,
-      amount: derived.price.amount,
-      currency: derived.price.currency,
-      status: mapJsonStatus(row, undefined, sourceTimezone),
-      autoRenew: mapJsonAutoRenew(row),
+      amount: price.amount,
+      currency: price.currency,
+      status: schedule.status,
+      autoRenew,
       billingIntervalCount: derived.cycle.billingIntervalCount,
       billingIntervalUnit: derived.cycle.billingIntervalUnit,
-      startDate: nextPayment,
-      nextRenewalDate: resolveJsonEffectiveNextPayment(row, undefined, sourceTimezone) ?? nextPayment,
+      startDate: schedule.original,
+      nextRenewalDate: schedule.next,
       notifyDaysBefore: settings.defaultNotifyDays,
       webhookEnabled: mapJsonWebhookEnabled(row),
       notes: String(row.Notes ?? ''),
@@ -724,7 +572,7 @@ function buildDbPreview(
   locale: AppLocale = DEFAULT_APP_LOCALE
 ): Omit<WallosImportInspectResultDto, 'importToken'> {
   const warnings: string[] = []
-  const fallbackToday = formatDateInTimezone(new Date(), sourceTimezone)
+  const today = formatDateInTimezone(new Date(), sourceTimezone)
   let skippedSubscriptions = 0
   let zipLogoMatched = 0
   let zipLogoMissing = 0
@@ -732,23 +580,26 @@ function buildDbPreview(
   const tags = buildTagCollection()
 
   for (const row of rows) {
-    if (!row.name || row.price === null || row.price === undefined || !row.next_payment) {
+    const mappedInterval = mapWallosBillingInterval(row.cycle_days, row.frequency_name, locale)
+    const schedule = wallosSchedule({
+      ...mappedInterval, today, sourceTimezone, inactive: row.inactive, cancellationDate: row.cancellation_date,
+      nextPayment: row.next_payment, autoRenew: Boolean(row.auto_renew)
+    })
+    if (!String(row.name ?? '').trim() || row.price == null || !schedule.original || !schedule.next) {
       skippedSubscriptions += 1
       warnings.push(getMessage(locale, 'api.errors.wallosWarnings.subscriptionMissingRequiredSkipped', { id: row.id }))
       continue
     }
 
-    const mappedInterval = mapWallosBillingInterval(row.cycle_days, row.frequency_name, locale)
-    const effectiveNextRenewalDate = resolveDbEffectiveNextPayment(row, mappedInterval, undefined, sourceTimezone)
-    const mappedStatus = mapWallosSubscriptionStatus({
-      inactive: row.inactive,
-      cancellationDate: row.cancellation_date,
-      nextPayment: row.next_payment,
-      autoRenew: Boolean(row.auto_renew),
-      billingIntervalCount: mappedInterval.billingIntervalCount,
-      billingIntervalUnit: mappedInterval.billingIntervalUnit,
-      sourceTimezone
-    })
+    const price = parseWallosDbPrice(row.price, row.currency_code, settings.baseCurrency, locale)
+    if (!price) {
+      skippedSubscriptions += 1
+      warnings.push(getMessage(locale, 'api.errors.wallosWarnings.priceInvalidSkipped', {
+        row: getMessage(locale, 'api.errors.wallosWarnings.subscriptionPrefix', { id: row.id }),
+        text: `${row.price} ${row.currency_code ?? ''}`.trim().slice(0, 100)
+      }))
+      continue
+    }
     const notifyConfig = resolveWallosNotifyDays({
       notify: row.notify,
       notifyDaysBefore: row.notify_days_before,
@@ -762,7 +613,9 @@ function buildDbPreview(
       warnings.push(getMessage(locale, 'api.errors.wallosWarnings.subscriptionPrefixed', { id: row.id, warning: mappedInterval.warning }))
       rowWarnings.push(mappedInterval.warning)
     }
-    pushRowWarning(warnings, rowWarnings, getMessage(locale, 'api.errors.wallosWarnings.subscriptionPrefix', { id: row.id }), normalizedUrl.warning)
+    const prefix = getMessage(locale, 'api.errors.wallosWarnings.subscriptionPrefix', { id: row.id })
+    pushRowWarning(warnings, rowWarnings, prefix, price.warning)
+    pushRowWarning(warnings, rowWarnings, prefix, normalizedUrl.warning)
 
     if (normalizedTag) {
       tags.add(normalizedTag, row.category_id, row.category_sort_order)
@@ -787,14 +640,14 @@ function buildDbPreview(
     previewSubscriptions.push({
       sourceId: Number(row.id),
       name: String(row.name),
-      amount: Number(row.price),
-      currency: String(row.currency_code || settings.baseCurrency || 'CNY').toUpperCase(),
-      status: mappedStatus,
+      amount: price.amount,
+      currency: price.currency,
+      status: schedule.status,
       autoRenew: Boolean(row.auto_renew),
       billingIntervalCount: mappedInterval.billingIntervalCount,
       billingIntervalUnit: mappedInterval.billingIntervalUnit,
-      startDate: parseDate(row.start_date) ?? parseDate(row.next_payment) ?? fallbackToday,
-      nextRenewalDate: effectiveNextRenewalDate ?? parseDate(row.next_payment) ?? fallbackToday,
+      startDate: parseWallosDate(row.start_date, sourceTimezone) ?? schedule.original,
+      nextRenewalDate: schedule.next,
       notifyDaysBefore: notifyConfig.notifyDaysBefore,
       webhookEnabled: notifyConfig.webhookEnabled,
       notes: String(row.notes || ''),
@@ -928,7 +781,7 @@ async function inspectJsonImport(buffer: Buffer, options?: { defaultNotifyDays?:
   const settings = await previewSettings(options)
   const sourceTimezone = normalizeAppTimezone(options?.sourceTimezone ?? settings.timezone)
   return {
-    preview: buildJsonPreview(parsed as WallosJsonRow[], settings, sourceTimezone, options?.locale),
+    preview: buildJsonPreview(parsed, settings, sourceTimezone, options?.locale),
     zipLogos: new Map<string, ZipLogoAsset>()
   }
 }

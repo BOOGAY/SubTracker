@@ -93,6 +93,10 @@ Select a file and the source timezone, then generate a preview. Changing either 
 
 Tags, subscriptions, tag links and list order commit together. A shared ZIP logo is saved once per import. If an import fails, SubTracker tries to remove its new files. A crash or file lock can leave unused logos in the library.
 
+Calendar dates stay as written. The preview converts offset timestamps and Unix seconds to the source timezone. Overdue automatic renewals advance to the first due date on or after today. The app saves the preview dates in its own timezone.
+
+JSON prices can use formats such as `12,99 €`, `1.234,56 EUR` and `USD 1,234.56`. A single group such as `1,234` means 1234, while `1.234` is a decimal. A missing currency defaults to your base currency with a warning. Use explicit three-letter codes where possible. Check the warnings for rows skipped due to invalid payment dates, malformed prices or unsupported currencies.
+
 ## Restoring a native ZIP backup
 
 Keep the ZIP private. It can contain notification and AI provider credentials. Preview checks the manifest, notification plans, record references and local logo files before issuing a restore token. Older v1 archives without independent plans are supported.

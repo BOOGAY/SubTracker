@@ -31,6 +31,9 @@
       </n-space>
 
       <template v-if="preview">
+        <n-alert v-if="preview.summary.skippedSubscriptions" type="warning" :show-icon="false">
+          {{ t('imports.wallos.skippedWarning', { count: preview.summary.skippedSubscriptions }) }}
+        </n-alert>
         <n-grid :cols="summaryCols" :x-gap="12" :y-gap="12">
           <n-grid-item>
             <n-card size="small">
@@ -154,10 +157,9 @@ const timeZoneOptions = computed(() => buildTimeZoneOptions())
 const showJsonImportWarning = computed(() =>
   shouldRecommendDbImport(selectedFileName.value, preview.value?.summary.fileType)
 )
-const previewWarnings = computed(() => {
-  if (!preview.value) return []
-  return Array.from(new Set([...preview.value.warnings, ...preview.value.subscriptionsPreview.flatMap((item) => item.warnings)]))
-})
+// The API includes row numbers here. Adding the local row warnings again
+// would duplicate them without their row numbers.
+const previewWarnings = computed(() => preview.value?.warnings ?? [])
 
 const tagColumns = computed(() => [
   { title: t('imports.wallos.sourceId'), key: 'sourceId' },
@@ -170,7 +172,8 @@ const subscriptionColumns = computed(() => [
   {
     title: t('imports.wallos.amount'),
     key: 'amount',
-    render: (row: WallosImportSubscriptionPreview) => `${row.currency} ${row.amount.toFixed(2)}`
+    render: (row: WallosImportSubscriptionPreview) =>
+      `${row.currency} ${Number(row.amount.toFixed(2)) === row.amount ? row.amount.toFixed(2) : row.amount}`
   },
   {
     title: t('imports.wallos.frequency'),
@@ -326,6 +329,7 @@ function fileTypeText(type: WallosImportInspectResult['summary']['fileType']) {
 }
 
 .file-name {
+  overflow-wrap: anywhere;
   color: var(--app-text-secondary);
   font-size: 13px;
 }
@@ -354,6 +358,7 @@ function fileTypeText(type: WallosImportInspectResult['summary']['fileType']) {
 }
 
 .warning-list {
+  overflow-wrap: anywhere;
   margin-top: 12px;
   margin-bottom: 0;
   padding-left: 18px;

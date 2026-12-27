@@ -77,6 +77,22 @@ afterEach(() => {
 })
 
 describe('Wallos preview ownership', () => {
+  it('shows how many rows will be skipped and counts each warning only once', async () => {
+    view = open()
+    const data = preview('partial')
+    inspect.mockResolvedValueOnce({
+      ...data, summary: { ...data.summary, subscriptionsTotal: 4, skippedSubscriptions: 3 },
+      warnings: ['json#1 wrong date', 'json#2 bad price', 'json#3 bad price', 'json#4 check currency'],
+      subscriptionsPreview: [{ warnings: ['check currency'] }]
+    })
+    await view.start('partial.json')
+    expect(view.wrapper.text()).toContain('将跳过 3 条订阅')
+    expect(view.wrapper.text()).toContain('共 4 条警告')
+    expect(view.button('确认导入').disabled).toBe(false)
+    await view.choose('next.json')
+    expect(view.wrapper.text()).not.toContain('将跳过')
+  })
+
   it('discards a file read if the selection changes before reading finishes', async () => {
     view = open()
     await view.choose('a.json')

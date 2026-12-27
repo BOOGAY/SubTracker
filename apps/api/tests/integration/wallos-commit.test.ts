@@ -99,6 +99,22 @@ async function expectOriginal() {
 }
 
 describe('Wallos batch import into isolated SQLite and logo storage', () => {
+  it('stores the preview day in the destination timezone and never commits a nonexistent day', async () => {
+    const preview = await wallos.inspectWallosImportFile({
+      filename: 'wallos.json', contentType: 'application/json', sourceTimezone: 'Asia/Tokyo',
+      base64: Buffer.from(JSON.stringify([
+        { Name: 'Good', Price: 'EUR 10', 'Next Payment': '2035-07-01T17:00:00Z' },
+        { Name: 'Bad', Price: 'EUR 10', 'Next Payment': '2035-02-29', Category: 'Skipped' }
+      ])).toString('base64')
+    })
+    expect(preview.subscriptionsPreview[0].nextRenewalDate).toBe('2035-07-02')
+    const result = await wallos.commitWallosImport({ importToken: preview.importToken })
+    expect(result).toMatchObject({ importedSubscriptions: 1, skippedSubscriptions: 1, importedTags: 0 })
+    const row = await db.subscription.findFirstOrThrow()
+    expect(row.nextRenewalDate.toISOString()).toBe('2035-07-02T07:00:00.000Z')
+    expect(row.startDate).toEqual(row.nextRenewalDate)
+  })
+
   it('keeps the configured reminder even with an explicit source timezone', async () => {
     const preview = await wallos.inspectWallosImportFile({
       filename: 'wallos.json', contentType: 'application/json', sourceTimezone: 'UTC',
