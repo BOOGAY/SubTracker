@@ -1531,6 +1531,7 @@ export default {
         logoInUseCannotDelete: '该 Logo 已被订阅使用，不能删除',
         renewFailed: '续订失败',
         renewalConflict: '订阅已变更，本次未记账。请刷新后核对续费日期。',
+        invalidBillingInterval: '无法计算下一期续费日期。请检查计费周期和续费日期。',
         activeDeleteNotAllowed: '正常中的订阅不能直接删除，请先暂停或停用',
         batchPauseOnlyActive: '批量暂停仅支持正常状态的订阅',
         batchCancelOnlyActive: '批量停用仅支持正常状态的订阅',

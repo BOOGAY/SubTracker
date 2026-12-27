@@ -1534,6 +1534,7 @@ Hard requirements:
         logoInUseCannotDelete: 'This logo is currently used by subscriptions and cannot be deleted',
         renewFailed: 'Renew failed',
         renewalConflict: 'The subscription changed. No payment was recorded. Refresh and check the renewal date.',
+        invalidBillingInterval: 'Cannot calculate the next renewal. Check the billing interval and renewal date.',
         activeDeleteNotAllowed: 'Active subscriptions cannot be deleted directly. Pause or cancel them first.',
         batchPauseOnlyActive: 'Only active subscriptions can be paused in batch mode',
         batchCancelOnlyActive: 'Only active subscriptions can be cancelled in batch mode',

@@ -19,7 +19,7 @@ import {
   setSubscriptionOrder,
   sortSubscriptionsByOrder
 } from '../services/subscription-order.service'
-import { RenewalConflict, SubscriptionNotFound, renewSubscription } from '../services/subscription.service'
+import { InvalidBillingInterval, RenewalConflict, SubscriptionNotFound, renewSubscription } from '../services/subscription.service'
 import {
   createNotificationPlans,
   NotificationPlanConflict,
@@ -382,7 +382,7 @@ export async function subscriptionRoutes(app: FastifyInstance) {
           }
         })
       } catch (error) {
-        if (error instanceof RenewalConflict || error instanceof SubscriptionNotFound) throw error
+        if (error instanceof RenewalConflict || error instanceof SubscriptionNotFound || error instanceof InvalidBillingInterval) throw error
         throw new Error(getMessage(request.locale ?? 'zh-CN', 'api.errors.subscriptions.renewFailed'))
       }
     }, { locale: request.locale })
@@ -806,6 +806,11 @@ export async function subscriptionRoutes(app: FastifyInstance) {
 
       return sendOk(reply, result)
     } catch (error) {
+      if (error instanceof InvalidBillingInterval) {
+        return sendError(reply, 422, 'invalid_billing_interval', 'api.errors.subscriptions.invalidBillingInterval', undefined, {
+          locale: request.locale
+        })
+      }
       if (error instanceof RenewalConflict) {
         return sendError(reply, 409, 'renewal_conflict', 'api.errors.subscriptions.renewalConflict', undefined, {
           locale: request.locale

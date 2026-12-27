@@ -56,6 +56,45 @@ function batch(payload: Record<string, unknown>) {
 }
 
 describe('renewal interleavings with a real SQLite transaction', () => {
+  it.each([0, -1, 2147483647])('refuses an invalid %i-day cycle before fetching rates or writing', async billingIntervalCount => {
+    await create()
+    await db.subscription.update({ where: { id: 'a' }, data: { billingIntervalCount } })
+    const response = await renew()
+    expect(response.statusCode).toBe(422)
+    expect(response.json().error.code).toBe('invalid_billing_interval')
+    expect(ensureExchangeRates).not.toHaveBeenCalled()
+    await create('b')
+    expect((await batch({ ids: ['a', 'b'] })).json().data).toMatchObject({
+      successCount: 1, failureCount: 1, failures: [{ id: 'a' }]
+    })
+    expect(await db.paymentRecord.findMany()).toMatchObject([{ subscriptionId: 'b' }])
+    expect((await db.subscription.findUniqueOrThrow({ where: { id: 'a' } })).nextRenewalDate).toEqual(due)
+  })
+
+  it('never records repeated or backwards periods on successive automatic scans', async () => {
+    await create()
+    await create('b')
+    await create('c')
+    await db.subscription.update({ where: { id: 'a' }, data: { billingIntervalCount: 0 } })
+    await db.subscription.update({ where: { id: 'b' }, data: { billingIntervalCount: -1 } })
+    expect(await service.autoRenewDueSubscriptions(now)).toBe(1)
+    expect(await service.autoRenewDueSubscriptions(now)).toBe(0)
+    expect(await db.paymentRecord.findMany()).toMatchObject([{ subscriptionId: 'c', periodStart: due, periodEnd: next }])
+  })
+
+  it('looks past a page of unrepresentable periods without raising the 100-row limit', async () => {
+    const row = await create('bad-0')
+    await db.subscription.update({ where: { id: row.id }, data: { billingIntervalCount: 10000, billingIntervalUnit: 'year' } })
+    await db.subscription.createMany({ data: Array.from({ length: 200 }, (_, i) => ({
+      ...row, id: i < 99 ? 'bad-' + (i + 1) : 'valid-' + i, billingIntervalCount: i < 99 ? 2147483647 : 1
+    })) })
+    expect(await service.autoRenewDueSubscriptions(now)).toBe(100)
+    expect(await service.autoRenewDueSubscriptions(now)).toBe(1)
+    expect(await service.autoRenewDueSubscriptions(now)).toBe(0)
+    expect(await db.paymentRecord.count()).toBe(101)
+    expect(await db.paymentRecord.count({ where: { subscriptionId: { startsWith: 'bad-' } } })).toBe(0)
+  })
+
   it('commits exactly one of eight concurrent requests for a displayed cycle', async () => {
     const expected = version(await create())
     const responses = await Promise.all(Array.from({ length: 8 }, () => renew('a', { expected })))

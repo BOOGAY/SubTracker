@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '../db'
-import { addInterval } from '../utils/date'
+import { nextBillingDate } from '../utils/date'
 import { ensureExchangeRates, getBaseCurrency } from './exchange-rate.service'
 import { convertAmount } from '../utils/money'
 import { getAppTimezone } from './settings.service'
@@ -10,19 +10,20 @@ import { DEFAULT_APP_LOCALE, getMessage, type AppLocale, type RenewSubscriptionI
 const AUTO_RENEW_BATCH_LIMIT = 100
 const AUTO_RENEW_MAX_CYCLES_PER_SUBSCRIPTION = 24
 
-type RenewableSubscription = Awaited<ReturnType<typeof prisma.subscription.findUnique>>
+type RenewableSubscription = NonNullable<Awaited<ReturnType<typeof prisma.subscription.findUnique>>>
 
 export class RenewalConflict extends Error {}
 export class SubscriptionNotFound extends Error {}
+export class InvalidBillingInterval extends Error {}
 
 type RenewExecutionContext = {
-  timezone: string
   baseCurrency: string
   rates: Awaited<ReturnType<typeof ensureExchangeRates>>
 }
 
 async function renewSubscriptionFromSnapshot(
-  subscription: NonNullable<RenewableSubscription>,
+  subscription: RenewableSubscription,
+  periodEnd: Date,
   context: RenewExecutionContext,
   paidAt?: Date,
   paidAmount?: number,
@@ -34,12 +35,6 @@ async function renewSubscriptionFromSnapshot(
   const exchangeRate = amount === 0 ? 0 : Number((convertedAmount / amount).toFixed(8))
 
   const periodStart = subscription.nextRenewalDate
-  const periodEnd = addInterval(
-    subscription.nextRenewalDate,
-    subscription.billingIntervalCount,
-    subscription.billingIntervalUnit,
-    context.timezone
-  )
 
   return prisma.$transaction(async (tx) => {
     // Claim this exact cycle before inserting a payment. An automatic run and a
@@ -102,55 +97,77 @@ export async function renewSubscription(subscriptionId: string, options: Renewal
     throw new RenewalConflict(getMessage(locale, 'api.errors.subscriptions.renewalConflict'))
   }
 
+  const periodEnd = nextBillingDate(subscription, timezone ?? (await getAppTimezone()))
+  if (!periodEnd) throw new InvalidBillingInterval(getMessage(locale, 'api.errors.subscriptions.invalidBillingInterval'))
   const baseCurrency = await getBaseCurrency()
   const context: RenewExecutionContext = {
-    timezone: timezone ?? (await getAppTimezone()),
     baseCurrency,
     rates: await ensureExchangeRates(baseCurrency)
   }
 
-  const result = await renewSubscriptionFromSnapshot(subscription, context, paidAt, amount, currency)
+  const result = await renewSubscriptionFromSnapshot(subscription, periodEnd, context, paidAt, amount, currency)
   if (!result) throw new RenewalConflict(getMessage(locale, 'api.errors.subscriptions.renewalConflict'))
   return result
+}
+
+async function findRenewableCycles(todayEnd: Date, timezone: string) {
+  const cycles: { subscription: RenewableSubscription; periodEnd: Date }[] = []
+  let after: Prisma.SubscriptionWhereInput | undefined
+  // An invalid page must not starve later rows. Seek by both columns so that
+  // identical due dates are stable, and finish selection before updating dates.
+  while (cycles.length < AUTO_RENEW_BATCH_LIMIT) {
+    const rows = await prisma.subscription.findMany({
+      where: {
+        autoRenew: true,
+        status: { in: ['active', 'expired'] },
+        nextRenewalDate: { lte: todayEnd },
+        billingIntervalCount: { gt: 0 },
+        AND: after
+      },
+      orderBy: [{ nextRenewalDate: 'asc' }, { id: 'asc' }],
+      take: AUTO_RENEW_BATCH_LIMIT
+    })
+    for (const subscription of rows) {
+      const periodEnd = nextBillingDate(subscription, timezone)
+      if (periodEnd) cycles.push({ subscription, periodEnd })
+      if (cycles.length === AUTO_RENEW_BATCH_LIMIT) break
+    }
+    if (rows.length < AUTO_RENEW_BATCH_LIMIT) break
+    const { nextRenewalDate, id } = rows[rows.length - 1]
+    after = { OR: [{ nextRenewalDate: { gt: nextRenewalDate } }, { nextRenewalDate, id: { gt: id } }] }
+  }
+  return cycles
 }
 
 export async function autoRenewDueSubscriptions(today = new Date()) {
   const timezone = await getAppTimezone()
   const todayEnd = endOfDayDateInTimezone(today, timezone)
-  const dueSubscriptions = await prisma.subscription.findMany({
-    where: {
-      autoRenew: true,
-      status: { in: ['active', 'expired'] },
-      nextRenewalDate: {
-        lte: todayEnd
-      }
-    },
-    orderBy: { nextRenewalDate: 'asc' },
-    take: AUTO_RENEW_BATCH_LIMIT
-  })
+  const dueSubscriptions = await findRenewableCycles(todayEnd, timezone)
   if (dueSubscriptions.length === 0) return 0
   const baseCurrency = await getBaseCurrency()
   const context: RenewExecutionContext = {
-    timezone,
     baseCurrency,
     rates: await ensureExchangeRates(baseCurrency)
   }
 
   let renewedCount = 0
 
-  for (const subscription of dueSubscriptions) {
-    let currentSubscription = subscription
+  for (const cycle of dueSubscriptions) {
+    let currentSubscription = cycle.subscription
+    let periodEnd: Date | null = cycle.periodEnd
     let guard = 0
 
     while (
-      currentSubscription.nextRenewalDate <= todayEnd &&
+      periodEnd &&
       guard < AUTO_RENEW_MAX_CYCLES_PER_SUBSCRIPTION
     ) {
-      const result = await renewSubscriptionFromSnapshot(currentSubscription, context)
+      const result = await renewSubscriptionFromSnapshot(currentSubscription, periodEnd, context)
       if (!result) break
       renewedCount += 1
       currentSubscription = result.subscription
       guard += 1
+      if (currentSubscription.nextRenewalDate > todayEnd) break
+      periodEnd = nextBillingDate(currentSubscription, timezone)
     }
   }
 
