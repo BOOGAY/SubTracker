@@ -67,6 +67,17 @@ describe('notification service', () => {
     expect(result.candidates).toEqual([])
   })
 
+  it.each([true, false])('reports no pretend channel when previewing reminders (merge=%s)', async merge => {
+    notificationServiceMocks.findManyMock.mockResolvedValue([createSubscription(), createSubscription({ id: 'sub_2' })])
+    const preview = await scanRenewalNotifications(new Date('2026-05-01T09:30:00.000+08:00'), {
+      dryRun: true, mergeMultiSubscriptionNotifications: merge, locale: 'en-US'
+    })
+    expect(preview.matchedReminderCount).toBe(2)
+    expect(preview.notificationCount).toBe(merge ? 1 : 2)
+    for (const item of preview.notifications) expect(item.channelResults).toEqual([])
+    expect(notificationServiceMocks.dispatchNotificationEventMock).not.toHaveBeenCalled()
+  })
+
   it('returns debug candidates when explicitly requested', async () => {
     const result = await scanRenewalNotifications(new Date('2026-05-01T09:30:00.000+08:00'), {
       includeDebugCandidates: true

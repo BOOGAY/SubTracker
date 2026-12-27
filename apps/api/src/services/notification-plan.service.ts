@@ -40,6 +40,8 @@ export type NotificationPlanScanResult = {
     subscriptionId: string
     subscriptionName: string
     nextDate: string
+    /** A preview only. Null means the plan will be disabled after delivery. */
+    nextDateAfterDelivery?: string | null
     channelResults: NotificationChannelResult[]
   }>
 }
@@ -158,8 +160,7 @@ const delivering = new Set<string>()
 async function deliverPlan(
   plan: NotificationPlan,
   params: NotificationDispatchParams,
-  now: Date,
-  timezone: string,
+  nextDate: Date | null,
   locale: AppLocale
 ) {
   if (delivering.has(plan.id)) return
@@ -171,7 +172,7 @@ async function deliverPlan(
     }
     // Other deliveries may have taken long enough for this snapshot to go stale.
     if (!await prisma.notificationPlan.findFirst({ where, select: { id: true } })) return
-    const advance = plan.autoAdvance ? { nextDate: nextPlanDate(plan, now, timezone) } : { enabled: false }
+    const advance = nextDate ? { nextDate } : { enabled: false }
     const results = await dispatchNotificationEvent(params, { locale })
     const delivered = results.some((item) => item.status === 'success' ||
       (item.status === 'skipped' && item.message === item.channel + '_already_sent'))
@@ -217,11 +218,14 @@ export async function scanNotificationPlans(today = new Date(), options: PlanSca
 
     matchedPlanCount += 1
     let channelResults: NotificationChannelResult[] | undefined
+    let nextDate: Date | null
     try {
       const params = buildPlanDispatchParams(plan, plan.subscription, timezone)
+      // A preview must catch the same calendar errors as an actual delivery.
+      nextDate = plan.autoAdvance ? nextPlanDate(plan, today, timezone) : null
       channelResults = options.dryRun
-        ? [{ channel: 'email', status: 'skipped', message: 'dry_run' }]
-        : await deliverPlan(plan, params, today, timezone, locale)
+        ? []
+        : await deliverPlan(plan, params, nextDate, locale)
     } catch (error) {
       failures.push({ planId: plan.id, reason: error instanceof RangeError ? 'invalid_schedule' : 'delivery_error' })
       continue
@@ -234,6 +238,7 @@ export async function scanNotificationPlans(today = new Date(), options: PlanSca
       subscriptionId: plan.subscription.id,
       subscriptionName: plan.subscription.name,
       nextDate: date,
+      ...(options.dryRun ? { nextDateAfterDelivery: nextDate && formatDateInTimezone(nextDate, timezone) } : {}),
       channelResults
     })
   }

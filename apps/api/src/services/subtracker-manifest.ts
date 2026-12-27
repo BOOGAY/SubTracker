@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   BillingIntervalUnitSchema,
+  NOTIFICATION_PLAN_LIMITS,
   NotificationPlanSchema,
   NotificationWebhookSettingsSchema,
   SettingsSchema,
@@ -24,7 +25,7 @@ const subscription = z.object({
   startDate: z.string().date(), nextRenewalDate: z.string().date(), notifyDaysBefore: integer,
   advanceReminderRules: z.string().nullable(), overdueReminderRules: z.string().nullable(),
   // Early v1 exports predate independent notification plans.
-  notificationPlans: z.array(NotificationPlanSchema.extend({ id })).max(20).default([]),
+  notificationPlans: z.array(NotificationPlanSchema.extend({ id })).max(NOTIFICATION_PLAN_LIMITS.count).default([]),
   webhookEnabled: z.boolean(), notes: z.string(), tagIds: z.array(id),
   createdAt: timestamp, updatedAt: timestamp
 })

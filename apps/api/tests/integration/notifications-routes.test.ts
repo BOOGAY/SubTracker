@@ -299,6 +299,14 @@ describe('notification routes', () => {
       locale: 'en-US'
     })
     expect(res.json().data.notificationPlans.processedCount).toBe(2)
+    expect(res.json().data.dryRun).toBe(true)
+  })
+
+  it('uses a single scan instant for renewals and independent plans', async () => {
+    const res = await app.inject({ method: 'POST', url: '/notifications/scan-debug', payload: {} })
+    expect(res.statusCode).toBe(200)
+    expect(notificationMocks.scanNotificationPlansMock.mock.calls[0][0])
+      .toBe(notificationMocks.scanRenewalNotificationsMock.mock.calls[0][0])
   })
 
   it('passes locale to webhook test with payload', async () => {

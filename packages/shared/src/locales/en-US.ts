@@ -871,7 +871,12 @@ export default {
       notificationPlanNotesPlaceholder: 'Plan notes (optional)',
       notificationPlanVariables: 'Variables:',
       notificationPlansEmpty: 'No independent notification plans yet',
-      notificationPlanInvalid: 'Complete each plan name and date, and use HH:MM for the notification time',
+      notificationPlanFieldError: 'Check “{field}” in plan {number}.',
+      notificationPlanLengthError: 'Shorten “{field}” in plan {number} to {limit} characters or fewer.',
+      notificationPlanRangeError: '“{field}” in plan {number} cannot exceed {limit}.',
+      notificationPlanVersionsMissing: 'Some plan versions are missing. Copy your edits and refresh before saving so we can check for changes.',
+      notificationPlanTimeFormat: 'Notification time (use a 24-hour time such as 09:30)',
+      notificationPlanLimit: 'Each subscription allows up to {count} plans. Remove extra plans before saving.',
       logo: {
         upload: 'Click to upload',
         placeholder: 'Logo',

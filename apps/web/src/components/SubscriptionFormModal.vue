@@ -266,17 +266,23 @@
         @visibility-change="subscriptionReminderPreviewVisible = $event"
       />
 
-      <section class="notification-plans">
+      <section ref="planSection" class="notification-plans">
         <div class="notification-plans__header">
           <div>
-            <div class="notification-plans__title">{{ t('subscriptions.form.notificationPlansTitle') }}</div>
+            <div class="notification-plans__title">
+              {{ t('subscriptions.form.notificationPlansTitle') }}
+              <span class="notification-plans__count">{{ form.notificationPlans.length }} / {{ limits.count }}</span>
+            </div>
             <div class="notification-plans__hint">{{ t('subscriptions.form.notificationPlansHint') }}</div>
           </div>
-          <n-button size="small" type="primary" secondary @click="addNotificationPlan">
+          <n-button size="small" type="primary" secondary :disabled="form.notificationPlans.length >= limits.count" @click="addNotificationPlan">
             {{ t('subscriptions.form.addNotificationPlan') }}
           </n-button>
         </div>
 
+        <div v-if="planError?.index === -1" role="alert" tabindex="-1">
+          <n-text type="error">{{ planError.message }}</n-text>
+        </div>
         <div v-if="form.notificationPlans.length" class="notification-plans__list">
           <div v-for="(plan, index) in form.notificationPlans" :key="plan.localId" class="notification-plan-card">
             <div class="notification-plan-card__header">
@@ -286,6 +292,9 @@
               </n-button>
             </div>
 
+            <div v-if="planError?.index === index" class="notification-plan-card__error" role="alert" tabindex="-1">
+              <n-text type="error">{{ planError.message }}</n-text>
+            </div>
             <n-grid :cols="layoutCols" :x-gap="16" :y-gap="8">
               <n-grid-item>
                 <n-form-item :label="t('subscriptions.form.notificationPlanName')">
@@ -398,7 +407,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { NOTIFICATION_PLAN_LIMITS as limits } from '@subtracker/shared'
 import { useWindowSize } from '@vueuse/core'
 import {
   NButton,
@@ -418,6 +428,7 @@ import {
   NSwitch,
   NTabPane,
   NTabs,
+  NText,
   NTooltip
 } from 'naive-ui'
 import { CloseOutline, ColorWandOutline, HelpCircleOutline, SearchOutline } from '@vicons/ionicons5'
@@ -441,7 +452,7 @@ import { useLocalizedMessage } from '@/utils/localized-message'
 import { filterLocalLogoLibrary } from '@/utils/logo-library'
 import type { AiRecognitionResult, LogoSearchResult, Subscription, Tag } from '@/types/api'
 import {
-  editPlan, refreshPlanDates, serializePlan, snapshotPlans, type NotificationPlanForm
+  editPlan, refreshPlanDates, validatePlans, snapshotPlans, type NotificationPlanForm
 } from '@/utils/notification-plan-form'
 
 const LOGO_TAB_WEB = 'web'
@@ -533,6 +544,31 @@ const form = reactive({
   logoUrl: '',
   logoSource: '',
   notificationPlans: [] as NotificationPlanForm[]
+})
+
+const planSection = ref<HTMLElement | null>(null)
+const showPlanErrors = ref(false)
+const checkedPlans = computed(() => validatePlans(form.notificationPlans))
+const planError = computed(() => {
+  if (!showPlanErrors.value || checkedPlans.value.success) return null
+  const issue = checkedPlans.value.error.issues[0]
+  const [index, field] = issue.path
+  if (typeof index !== 'number') {
+    return { index: -1, message: t('subscriptions.form.notificationPlanLimit', { count: limits.count }) }
+  }
+  const labels: Record<string, string> = {
+    name: 'subscriptions.form.notificationPlanName', amount: 'common.labels.amount', currency: 'common.labels.currency',
+    intervalCount: 'subscriptions.form.notificationPlanInterval', intervalUnit: 'common.labels.unit',
+    nextDate: 'subscriptions.form.notificationPlanNextDate', notifyTime: 'subscriptions.form.notificationPlanTimeFormat',
+    titleTemplate: 'subscriptions.form.notificationPlanTitleTemplate', bodyTemplate: 'subscriptions.form.notificationPlanBodyTemplate',
+    notes: 'common.labels.notes'
+  }
+  const label = t(labels[String(field)] ?? 'subscriptions.form.notificationPlansTitle')
+  if (issue.code === 'too_big') {
+    const key = issue.type === 'string' ? 'notificationPlanLengthError' : 'notificationPlanRangeError'
+    return { index, message: t('subscriptions.form.' + key, { number: index + 1, field: label, limit: issue.maximum }) }
+  }
+  return { index, message: t('subscriptions.form.notificationPlanFieldError', { number: index + 1, field: label }) }
 })
 
 const canCalculateNextRenewal = computed(() =>
@@ -670,6 +706,7 @@ function hydrateFromModel(model: Subscription) {
 }
 
 function addNotificationPlan() {
+  if (form.notificationPlans.length >= limits.count) return
   form.notificationPlans.push({
     localId: `plan-${Date.now()}-${form.notificationPlans.length}`,
     name: '',
@@ -867,6 +904,7 @@ function applyAiResult(result: AiRecognitionResult) {
 }
 
 function clearFormErrors() {
+  showPlanErrors.value = false
   Object.keys(formErrors).forEach((key) => {
     delete formErrors[key as keyof SubscriptionFormErrors]
   })
@@ -959,13 +997,18 @@ function submit() {
     return
   }
 
-  const invalidPlan = form.notificationPlans.find((plan) =>
-    !plan.name.trim() ||
-    plan.nextDateTs === null ||
-    !/^([01]\d|2[0-3]):[0-5]\d$/.test(plan.notifyTime)
-  )
-  if (invalidPlan) {
-    message.warning(t('subscriptions.form.notificationPlanInvalid'))
+  if (props.model && !expectedNotificationPlans) {
+    message.warning(t('subscriptions.form.notificationPlanVersionsMissing'))
+    return
+  }
+  const plans = checkedPlans.value
+  if (!plans.success) {
+    showPlanErrors.value = true
+    nextTick(() => {
+      const alert = planSection.value?.querySelector<HTMLElement>('[role="alert"]')
+      alert?.focus({ preventScroll: true })
+      alert?.scrollIntoView({ block: 'center' })
+    })
     return
   }
 
@@ -990,7 +1033,7 @@ function submit() {
       logoUrl: form.logoUrl || null,
       logoSource: form.logoSource || null,
       ...(expectedNotificationPlans ? { expectedNotificationPlans } : {}),
-      notificationPlans: form.notificationPlans.map(serializePlan)
+      notificationPlans: plans.data
     },
     props.model?.id
   )
@@ -1324,6 +1367,18 @@ function formatLogoSource(source: string) {
   font-size: 15px;
   font-weight: 700;
   color: var(--app-text-strong);
+}
+
+.notification-plans__count {
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--app-text-secondary);
+}
+
+.notification-plan-card__error {
+  margin-bottom: 10px;
+  font-size: 13px;
 }
 
 .notification-plans__hint,

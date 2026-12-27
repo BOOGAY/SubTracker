@@ -239,16 +239,14 @@ export async function getAiConfig() {
   return AiConfigSchema.parse(await getSetting<unknown>('aiConfig', DEFAULT_AI_CONFIG))
 }
 
-export async function getStoredAppLocale(): Promise<AppLocale | null> {
+export async function getStoredAppLocale(migrate = true): Promise<AppLocale | null> {
   const appLocale = await getSetting<AppLocale | null>('appLocale', null)
   if (appLocale) {
     return appLocale
   }
 
   const legacySystemLocale = await getSetting<AppLocale | null>('systemDefaultLocale', null)
-  if (!legacySystemLocale) {
-    return null
-  }
+  if (!legacySystemLocale || !migrate) return legacySystemLocale
 
   await setSetting('appLocale', legacySystemLocale)
   await deleteSetting('systemDefaultLocale')
@@ -362,7 +360,8 @@ export async function getNotificationScanSettings() {
     })(),
     getSetting('mergeMultiSubscriptionNotifications', true),
     getSetting('timezone', normalizeAppTimezone(process.env.TZ ?? DEFAULT_TIMEZONE)),
-    getResolvedAppLocale()
+    // Reading scan settings must be safe even during an inspection-only run.
+    getStoredAppLocale(false).then(value => value ?? config.defaultAppLocale)
   ])
 
   return {

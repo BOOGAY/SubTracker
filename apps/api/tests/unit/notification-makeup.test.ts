@@ -59,6 +59,24 @@ describe('scanRenewalNotifications reminder makeup window', () => {
     notificationState.timezone = 'Asia/Shanghai'
   })
 
+  it.each([
+    ['2026-03-08T00:00:00-05:00', '2026-03-08T09:00:00-04:00', '0&09:00;', ''],
+    ['2026-11-01T00:00:00-04:00', '2026-11-01T09:00:00-05:00', '0&09:00;', ''],
+    ['2026-03-07T00:00:00-05:00', '2026-03-08T09:00:00-04:00', '', '1&09:00;'],
+    ['2026-11-02T00:00:00-05:00', '2026-11-01T09:00:00-05:00', '1&09:00;', '']
+  ])('matches wall time across a UTC offset change for %s', async (date, trigger, advance, overdue) => {
+    notificationState.timezone = 'America/New_York'
+    notificationState.findManyMock.mockResolvedValue([{
+      ...subscription, nextRenewalDate: new Date(date), advanceReminderRules: advance, overdueReminderRules: overdue
+    }])
+    const instant = new Date(trigger)
+    const early = await scanRenewalNotifications(new Date(instant.getTime() - 1), { dryRun: true })
+    expect(early.matchedReminderCount).toBe(0)
+    expect((await scanRenewalNotifications(instant, { dryRun: true })).matchedReminderCount).toBe(1)
+    await scanRenewalNotifications(instant)
+    expect(notificationState.dispatchMock).toHaveBeenCalledTimes(1)
+  })
+
   it('does not dispatch before the configured reminder time', async () => {
     await scanRenewalNotifications(new Date('2026-05-01T09:29:00+08:00'))
 

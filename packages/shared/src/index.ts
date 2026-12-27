@@ -241,21 +241,25 @@ export const SubscriptionLogoSchema = z.object({
 // Some restored backups use opaque plan identifiers. On update the API checks
 // ownership against the subscription. New IDs are always generated server-side.
 const StoredPlanId = z.string().min(1).max(191)
+export const NOTIFICATION_PLAN_LIMITS = {
+  count: 20, name: 100, intervalCount: 2147483647, titleTemplate: 500, bodyTemplate: 3000, notes: 1000
+} as const
 export const NotificationPlanSchema = z.object({
   id: StoredPlanId.optional(),
-  name: z.string().min(1).max(100),
-  amount: z.number().nonnegative().default(0),
+  name: z.string().min(1).max(NOTIFICATION_PLAN_LIMITS.name),
+  amount: z.number().finite().nonnegative().default(0),
   currency: z.string().length(3).transform((value) => value.toUpperCase()),
-  intervalCount: z.number().int().positive().max(2147483647).default(1),
+  intervalCount: z.number().int().positive().max(NOTIFICATION_PLAN_LIMITS.intervalCount).default(1),
   intervalUnit: BillingIntervalUnitSchema,
   nextDate: z.string().date(),
   enabled: z.boolean().default(true),
   autoAdvance: z.boolean().default(true),
   notifyTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).default('09:30'),
-  titleTemplate: z.string().max(500).default(''),
-  bodyTemplate: z.string().max(3000).default(''),
-  notes: z.string().max(1000).default('')
+  titleTemplate: z.string().max(NOTIFICATION_PLAN_LIMITS.titleTemplate).default(''),
+  bodyTemplate: z.string().max(NOTIFICATION_PLAN_LIMITS.bodyTemplate).default(''),
+  notes: z.string().max(NOTIFICATION_PLAN_LIMITS.notes).default('')
 })
+export const NotificationPlansSchema = z.array(NotificationPlanSchema).max(NOTIFICATION_PLAN_LIMITS.count)
 
 export const CreateSubscriptionSchema = z
   .object({
@@ -272,7 +276,7 @@ export const CreateSubscriptionSchema = z
     notifyDaysBefore: z.number().int().min(0).max(365).default(3),
     advanceReminderRules: z.string().max(500).optional(),
     overdueReminderRules: z.string().max(500).optional(),
-    notificationPlans: z.array(NotificationPlanSchema).max(20).default([]),
+    notificationPlans: NotificationPlansSchema.default([]),
     webhookEnabled: z.boolean().default(true),
     notes: z.string().max(1000).default('')
   })

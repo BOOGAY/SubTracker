@@ -1,9 +1,12 @@
 import type { NotificationPlan } from '@/types/api'
+import { NotificationPlansSchema } from '@subtracker/shared'
 import { businessDateToPickerTs, pickerTsToDateString } from '@/utils/timezone'
 
-export type NotificationPlanForm = Omit<NotificationPlan, 'updatedAt' | 'nextDate'> & {
+export type NotificationPlanForm = Omit<NotificationPlan, 'updatedAt' | 'nextDate' | 'intervalCount' | 'amount'> & {
   localId: string
   nextDateTs: number | null
+  intervalCount: number | null
+  amount: number | null
 }
 
 // Keep the initial versions even if a row is later removed from the form.
@@ -35,16 +38,13 @@ export function editPlan(plan: NotificationPlan, index: number, timezone?: strin
   }
 }
 
-export function serializePlan({ localId: _localId, id, nextDateTs, ...fields }: NotificationPlanForm): NotificationPlan {
-  if (nextDateTs === null) throw new Error('Missing notification plan date')
-  return {
-    ...fields,
-    ...(id ? { id } : {}),
-    name: fields.name.trim(),
-    amount: Number(fields.amount ?? 0),
-    intervalCount: Number(fields.intervalCount || 1),
-    nextDate: pickerTsToDateString(nextDateTs)
-  }
+export function validatePlans(rows: NotificationPlanForm[]) {
+  // Validate the actual wire payload. A cleared field must not silently turn
+  // into a zero amount or a one-month interval on save.
+  return NotificationPlansSchema.safeParse(rows.map(({ localId: _localId, id, nextDateTs, ...fields }) => ({
+    ...fields, ...(id ? { id } : {}), name: fields.name.trim(),
+    nextDate: nextDateTs === null ? null : pickerTsToDateString(nextDateTs)
+  })))
 }
 
 export function refreshPlanDates(

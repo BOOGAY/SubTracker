@@ -870,7 +870,12 @@ export default {
       notificationPlanNotesPlaceholder: '计划备注（可选）',
       notificationPlanVariables: '可用变量：',
       notificationPlansEmpty: '尚未添加独立通知计划',
-      notificationPlanInvalid: '请补全通知计划名称、日期，并将通知时间填写为 HH:MM',
+      notificationPlanFieldError: '请检查第 {number} 条计划的{field}。',
+      notificationPlanLengthError: '第 {number} 条计划的{field}最多允许 {limit} 个字符。请缩短内容后保存。',
+      notificationPlanRangeError: '第 {number} 条计划的{field}不能超过 {limit}。',
+      notificationPlanVersionsMissing: '部分计划缺少版本信息，无法确认是否被其他窗口修改。请保留编辑内容，刷新后再试。',
+      notificationPlanTimeFormat: '通知时间（请使用 24 小时制，如 09:30）',
+      notificationPlanLimit: '每个订阅最多保留 {count} 条通知计划，请删除多余的计划。',
       logo: {
         upload: '点击上传',
         placeholder: 'Logo',

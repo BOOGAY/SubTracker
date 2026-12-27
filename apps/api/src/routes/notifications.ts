@@ -90,16 +90,17 @@ export async function notificationRoutes(app: FastifyInstance) {
       })
     }
 
-    const result = await scanRenewalNotifications(parsed.data.now ? new Date(parsed.data.now) : new Date(), {
+    const now = parsed.data.now ? new Date(parsed.data.now) : new Date()
+    const result = await scanRenewalNotifications(now, {
       dryRun: parsed.data.dryRun,
       includeDebugCandidates: true,
       locale
     })
-    const plans = await scanNotificationPlans(parsed.data.now ? new Date(parsed.data.now) : new Date(), {
+    const plans = await scanNotificationPlans(now, {
       dryRun: parsed.data.dryRun,
       locale
     })
-    return sendOk(reply, { ...result, notificationPlans: plans })
+    return sendOk(reply, { ...result, dryRun: parsed.data.dryRun, notificationPlans: plans })
   })
 
   app.post('/notifications/test/email', async (request, reply) => {

@@ -104,6 +104,8 @@ Each subscription can have up to 20 plans with separate amounts, schedules, and 
 - Each channel tracks delivery by plan ID, date, and time. Successful channels skip retries while another channel is failing, even past the standard retention window. Catch-up preserves an upcoming reminder later today in the configured timezone.
 - Manual and scheduled scans share an in-process guard. Run one scheduler instance per database. There is no cross-process delivery lock.
 
+Use `POST /api/v1/notifications/scan-debug` with `{"dryRun":true}` to preview reminders and plans at the same instant. Preview returns empty `channelResults` arrays because it does not send messages. For each due plan, `nextDateAfterDelivery` is the projected date after successful delivery. A null value means delivery would disable the plan. Check `notificationPlans.failures` for invalid schedules.
+
 After `npm run prisma:generate` and `npm run build -w packages/shared`, run `npm test`. Plan integration tests use disposable SQLite storage and a simulated mail transport.
 
 ## Tech Stack

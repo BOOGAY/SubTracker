@@ -14,8 +14,7 @@ import {
   formatDateInTimezone,
   formatDateTimeInTimezone,
   getNowInTimezone,
-  startOfDayDateInTimezone,
-  toTimezonedDayjs
+  parseDateInTimezone
 } from '../utils/timezone'
 import {
   buildDispatchParamsFromDedupEntries,
@@ -45,6 +44,7 @@ export type NotificationScanResult = {
       defaultRuleEnd: string
       customRuleEnd: string
       customRuleLookaheadDays: number
+      includesCustomRulesBeyondWindow: boolean
     }
   }
   candidates: ReminderDebugCandidate[]
@@ -183,28 +183,13 @@ function resolveOverdueRuleSet(sub: ReminderSubscriptionLike, defaultOverdueRemi
   }
 }
 
-function resolveRuleTriggerMoment(
-  nextRenewalDate: Date,
-  rule: ReminderRule,
-  direction: 'advance' | 'overdue',
-  timezone: string
-) {
-  const renewalDay = toTimezonedDayjs(nextRenewalDate, timezone).startOf('day')
-  const base = direction === 'advance' ? renewalDay.subtract(rule.days, 'day') : renewalDay.add(rule.days, 'day')
-  return base.hour(rule.hour).minute(rule.minute).second(0).millisecond(0)
-}
-
 function matchReminderRule(
-  now: dayjs.Dayjs,
-  nextRenewalDate: Date,
+  daysToRenewal: number,
+  localMinute: string,
   rule: ReminderRule,
-  direction: 'advance' | 'overdue',
-  timezone: string
+  direction: 'advance' | 'overdue'
 ): ReminderMatch | null {
-  const trigger = resolveRuleTriggerMoment(nextRenewalDate, rule, direction, timezone)
-  const normalizedNow = now.second(0).millisecond(0)
-  const normalizedTrigger = trigger.second(0).millisecond(0)
-  if (!normalizedNow.isSame(normalizedTrigger, 'day') || normalizedNow.isBefore(normalizedTrigger)) {
+  if (daysToRenewal !== (direction === 'advance' ? rule.days : -rule.days) || localMinute < rule.time) {
     return null
   }
 
@@ -232,21 +217,26 @@ function matchReminderRule(
 }
 
 function resolveReminderMatches(
-  now: dayjs.Dayjs,
+  today: number,
+  localMinute: string,
   sub: ReminderSubscriptionLike,
   settings: Awaited<ReturnType<typeof getNotificationScanSettings>>
 ) {
   const matches: ReminderMatch[] = []
+  // Compare calendar labels, not elapsed hours between local midnights.
+  // A 23- or 25-hour day still advances the calendar by exactly one.
+  const renewal = Date.parse(formatDateInTimezone(sub.nextRenewalDate, settings.timezone))
+  const daysToRenewal = (renewal - today) / 86400000
 
   for (const rule of resolveAdvanceRules(sub, settings.defaultAdvanceReminderRules)) {
-    const match = matchReminderRule(now, sub.nextRenewalDate, rule, 'advance', settings.timezone)
+    const match = matchReminderRule(daysToRenewal, localMinute, rule, 'advance')
     if (match) {
       matches.push(match)
     }
   }
 
   for (const rule of resolveOverdueRules(sub, settings.defaultOverdueReminderRules)) {
-    const match = matchReminderRule(now, sub.nextRenewalDate, rule, 'overdue', settings.timezone)
+    const match = matchReminderRule(daysToRenewal, localMinute, rule, 'overdue')
     if (match) {
       matches.push(match)
     }
@@ -255,8 +245,8 @@ function resolveReminderMatches(
   return matches
 }
 
-function getMaxAdvanceReminderDays(defaultAdvanceReminderRules: string) {
-  const rules = parseReminderRules(defaultAdvanceReminderRules, 'advance')
+function getMaxReminderDays(value: string, kind: 'advance' | 'overdue') {
+  const rules = parseReminderRules(value, kind)
   return rules.reduce((max, rule) => Math.max(max, rule.days), 0)
 }
 
@@ -310,7 +300,8 @@ function buildScanDiagnostics(input: {
       start: formatDateTimeInTimezone(input.queryStart, input.settings.timezone),
       defaultRuleEnd: formatDateTimeInTimezone(input.defaultRuleQueryEnd, input.settings.timezone),
       customRuleEnd: formatDateTimeInTimezone(input.customRuleQueryEnd, input.settings.timezone),
-      customRuleLookaheadDays: CUSTOM_REMINDER_RULE_LOOKAHEAD_DAYS
+      customRuleLookaheadDays: CUSTOM_REMINDER_RULE_LOOKAHEAD_DAYS,
+      includesCustomRulesBeyondWindow: true
     }
   }
 }
@@ -354,49 +345,42 @@ export async function scanRenewalNotifications(
   const dryRun = overrides.dryRun ?? false
   const includeDebugCandidates = overrides.includeDebugCandidates ?? false
   const now = getNowInTimezone(today, appSettings.timezone).second(0).millisecond(0)
-  const currentDay = now.startOf('day')
-  const maxAdvanceDays = getMaxAdvanceReminderDays(appSettings.defaultAdvanceReminderRules)
-  const queryStart = startOfDayDateInTimezone(currentDay.subtract(7, 'day').toDate(), appSettings.timezone)
-  const defaultRuleQueryEnd = endOfDayDateInTimezone(
-    currentDay.add(maxAdvanceDays, 'day').toDate(),
-    appSettings.timezone
-  )
+  const currentDay = Date.parse(now.format('YYYY-MM-DD'))
+  const localMinute = now.format('HH:mm')
+  const maxAdvanceDays = getMaxReminderDays(appSettings.defaultAdvanceReminderRules, 'advance')
+  const maxOverdueDays = getMaxReminderDays(appSettings.defaultOverdueReminderRules, 'overdue')
+  const localDay = (offset: number) => {
+    const stamp = Math.min(Date.parse('9999-12-31'), Math.max(Date.parse('0100-01-01'), currentDay + offset * 86400000))
+    return parseDateInTimezone(new Date(stamp).toISOString().slice(0, 10), appSettings.timezone)
+  }
+  const queryStart = localDay(-Math.max(7, maxOverdueDays))
+  const defaultRuleQueryEnd = endOfDayDateInTimezone(localDay(maxAdvanceDays), appSettings.timezone)
   const customRuleQueryEnd = endOfDayDateInTimezone(
-    currentDay.add(Math.max(maxAdvanceDays, CUSTOM_REMINDER_RULE_LOOKAHEAD_DAYS), 'day').toDate(),
-    appSettings.timezone
-  )
+    localDay(Math.max(maxAdvanceDays, CUSTOM_REMINDER_RULE_LOOKAHEAD_DAYS)), appSettings.timezone)
   const subscriptions = await prisma.subscription.findMany({
     where: {
       status: { in: ['active', 'expired'] },
       webhookEnabled: true,
-      nextRenewalDate: {
-        gte: queryStart,
-        lte: customRuleQueryEnd
-      },
       OR: [
+        { nextRenewalDate: { gte: queryStart, lte: defaultRuleQueryEnd } },
+        // Explicit rules are not limited to the default or legacy window.
         {
-          nextRenewalDate: {
-            lte: defaultRuleQueryEnd
-          }
-        },
-        {
+          nextRenewalDate: { gt: defaultRuleQueryEnd },
           AND: [
-            {
-              advanceReminderRules: {
-                not: null
-              }
-            },
-            {
-              advanceReminderRules: {
-                not: ''
-              }
-            }
+            { advanceReminderRules: { not: null } },
+            { advanceReminderRules: { not: '' } }
           ]
         },
         {
-          notifyDaysBefore: {
-            gt: maxAdvanceDays
-          }
+          nextRenewalDate: { lt: queryStart },
+          AND: [
+            { overdueReminderRules: { not: null } },
+            { overdueReminderRules: { not: '' } }
+          ]
+        },
+        {
+          nextRenewalDate: { gt: defaultRuleQueryEnd, lte: customRuleQueryEnd },
+          notifyDaysBefore: { gt: maxAdvanceDays }
         }
       ]
     },
@@ -422,7 +406,7 @@ export async function scanRenewalNotifications(
   const notifications: NotificationScanResult['notifications'] = []
 
   for (const sub of subscriptions) {
-    const matches = resolveReminderMatches(now, sub, appSettings)
+    const matches = resolveReminderMatches(currentDay, localMinute, sub, appSettings)
     if (includeDebugCandidates) {
       candidates.push(buildDebugCandidate(sub, matches, appSettings))
     }
@@ -434,13 +418,7 @@ export async function scanRenewalNotifications(
   if (!appSettings.mergeMultiSubscriptionNotifications || dispatchEntries.length <= 1) {
     for (const entry of dispatchEntries) {
       const channelResults = dryRun
-        ? [
-            {
-              channel: 'email' as const,
-              status: 'skipped' as const,
-              message: 'dry_run'
-            }
-          ]
+        ? []
         : await dispatchNotificationEvent(buildDispatchParamsFromDedupEntries([entry]), { locale: appSettings.locale })
 
       notifications.push({
@@ -470,13 +448,7 @@ export async function scanRenewalNotifications(
     periodKey: `${toIsoDate(now.toDate(), appSettings.timezone)}:summary:${buildMergedPeriodKey(dispatchEntries)}`
   })
   const channelResults = dryRun
-    ? [
-        {
-          channel: 'email' as const,
-          status: 'skipped' as const,
-          message: 'dry_run'
-        }
-      ]
+    ? []
     : await dispatchNotificationEvent(mergedParams, { locale: appSettings.locale })
 
   notifications.push({

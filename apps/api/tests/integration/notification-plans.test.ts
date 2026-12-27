@@ -126,7 +126,9 @@ describe('notification plans with SQLite and real subscription routes', () => {
     const original = await read(planId)
     expect((await scan(new Date(due.getTime() - 1))).matchedPlanCount).toBe(0)
     const preview = await scan(due, { dryRun: true })
-    expect(preview.notifications[0]).toMatchObject({ planId, nextDate: '2026-05-01' })
+    expect(preview.notifications[0]).toMatchObject({
+      planId, nextDate: '2026-05-01', nextDateAfterDelivery: '2026-06-01', channelResults: []
+    })
     expect(dispatch).not.toHaveBeenCalled()
     expect(await read(planId)).toEqual(original)
     await scan(due)
@@ -135,6 +137,48 @@ describe('notification plans with SQLite and real subscription routes', () => {
     expect((await read(planId)).nextDate).toEqual(new Date('2026-06-01T00:00:00+08:00'))
     expect((await scan(due)).notificationCount).toBe(0)
     expect(dispatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps dry runs read-only for legacy settings and one-shot notification plans', async () => {
+    const { planId } = await create([{ ...plan, autoAdvance: false }])
+    await db.setting.create({ data: { key: 'systemDefaultLocale', valueJson: 'en-US' } })
+    const before = await db.setting.findMany({ orderBy: { key: 'asc' } })
+    const original = await read(planId)
+    const preview = await scan(due, { dryRun: true })
+    expect(await db.setting.findMany({ orderBy: { key: 'asc' } })).toEqual(before)
+    expect(await read(planId)).toEqual(original)
+    expect(preview.notifications[0]).toMatchObject({ planId, nextDateAfterDelivery: null, channelResults: [] })
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('scans custom reminder days past the default database window', async () => {
+    const { scanRenewalNotifications } = await import('../../src/services/notification.service')
+    const { id } = await create([])
+    const later = await create([])
+    await db.subscription.update({ where: { id }, data: {
+      nextRenewalDate: new Date('2026-04-23T00:00:00+08:00'), overdueReminderRules: '8&09:30;'
+    } })
+    await db.subscription.update({ where: { id: later.id }, data: {
+      nextRenewalDate: new Date('2027-05-03T00:00:00+08:00'), advanceReminderRules: '367&09:30;'
+    } })
+    const result = await scanRenewalNotifications(due, { dryRun: true, mergeMultiSubscriptionNotifications: false })
+    expect(result.notifications).toEqual(expect.arrayContaining([
+      expect.objectContaining({ subscriptionId: id, daysOverdue: 8 }),
+      expect.objectContaining({ subscriptionId: later.id, daysUntilRenewal: 367 })
+    ]))
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('uses overdue rules from settings past seven days and a local-time cutoff', async () => {
+    const { scanRenewalNotifications } = await import('../../src/services/notification.service')
+    const { id } = await create([])
+    await db.subscription.update({ where: { id }, data: {
+      nextRenewalDate: new Date('2026-04-01T00:00:00+08:00'), overdueReminderRules: ''
+    } })
+    const options = { dryRun: true, defaultOverdueReminderRules: '30&09:30;' }
+    expect((await scanRenewalNotifications(new Date(due.getTime()-1), options)).matchedReminderCount).toBe(0)
+    expect((await scanRenewalNotifications(due, options)).matchedReminderCount).toBe(1)
+    expect(dispatch).not.toHaveBeenCalled()
   })
 
   it('distinguishes malformed reminder rules from a missing subscription', async () => {
@@ -220,6 +264,10 @@ describe('notification plans with SQLite and real subscription routes', () => {
   it('isolates a broken schedule so that another due plan can still be delivered', async () => {
     const { planId } = await create([{ ...plan, notifyTime: '09:00', intervalUnit: 'year', intervalCount: 8000 }])
     const valid = await create()
+    const preview = await scan(due, { dryRun: true })
+    expect(preview.failures).toEqual([{ planId, reason: 'invalid_schedule' }])
+    expect(preview.notifications.map(row => row.planId)).toEqual([valid.planId])
+    expect(dispatch).not.toHaveBeenCalled()
     const result = await scan(due)
     expect(result.failures).toEqual([{ planId, reason: 'invalid_schedule' }])
     expect(result.notifications.map((row) => row.planId)).toEqual([valid.planId])
