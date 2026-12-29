@@ -1,7 +1,12 @@
 <template>
   <n-modal :show="show" preset="card" :title="t('tags.budget.title')" :style="modalStyle" :closable="!saving" :mask-closable="!saving" :close-on-esc="!saving" @update:show="handleShowChange">
     <n-alert v-if="changed" type="warning">{{ t('budgets.editorChanged') }}</n-alert>
-    <n-alert v-else-if="unavailable" type="warning">{{ t('budgets.editorUnavailable') }}</n-alert>
+    <n-alert v-else-if="unavailable" type="warning">
+      {{ t('budgets.editorUnavailable') }}
+      <n-button size="small" :loading="refreshing" :disabled="saving || refreshing" @click="emit('refresh')">
+        {{ t('common.actions.refresh') }}
+      </n-button>
+    </n-alert>
     <div class="modal-intro">
       {{ t('tags.budget.description') }}
     </div>
@@ -46,6 +51,7 @@ const props = defineProps<{
   saving: boolean
   changed: boolean
   unavailable: boolean
+  refreshing: boolean
   tags: Tag[]
   budgets: Record<string, number>
   baseCurrency: string
@@ -53,6 +59,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void
+  (e: 'refresh'): void
   (e: 'save', budgets: Record<string, number>): void
 }>()
 

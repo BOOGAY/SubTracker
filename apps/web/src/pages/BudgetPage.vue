@@ -66,7 +66,7 @@
     <template v-if="budgetStats?.enabledTagBudgets">
       <n-alert v-if="editorUnavailable" type="warning" class="budget-editor-warning" style="margin-top: 12px">
         {{ t('budgets.editorUnavailable') }}
-        <n-button size="small" :loading="editorLoading" @click="reloadEditor">{{ t('common.actions.refresh') }}</n-button>
+        <n-button size="small" :loading="editorLoading || rechecking" :disabled="rechecking" @click="reloadEditor">{{ t('common.actions.refresh') }}</n-button>
       </n-alert>
       <n-space justify="space-between" align="center" style="margin-top: 12px; flex-wrap: wrap; gap: 12px">
         <div class="section-hint">
@@ -147,10 +147,12 @@
       :saving="saving"
       :changed="editorChanged"
       :unavailable="editorUnavailable || rechecking"
+      :refreshing="rechecking"
       :tags="openedState?.tags ?? []"
       :budgets="openedState?.tagBudgets ?? {}"
       :base-currency="openedState?.baseCurrency ?? baseCurrency"
       @close="tagBudgetModalVisible = false"
+      @refresh="reloadEditor"
       @save="saveTagBudgets"
     />
   </div>
@@ -247,7 +249,13 @@ function openEditor() {
 }
 
 async function reloadEditor() {
-  await Promise.all([settingsQuery.refetch(), tagsQuery.refetch(), refetch()])
+  if (rechecking.value) return
+  rechecking.value = true
+  try {
+    await Promise.all([settingsQuery.refetch(), tagsQuery.refetch(), refetch()])
+  } finally {
+    rechecking.value = false
+  }
 }
 
 const tagReportIncomplete = computed(() => Boolean(budgetStats.value?.unpricedTagBudgets?.length))
@@ -398,8 +406,7 @@ async function saveTagBudgets(tagBudgets: Record<string, number>) {
     if (editingSession === getStoredToken()) {
       // A paused refetch can last until the next connection. Block a new
       // submission, but let the user close the dialog while offline.
-      rechecking.value = true
-      void reloadEditor().finally(() => { rechecking.value = false })
+      void reloadEditor()
     }
     message.error(error instanceof Error ? error.message : t('common.errors.requestFailed'))
   } finally {
