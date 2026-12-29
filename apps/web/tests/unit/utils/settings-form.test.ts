@@ -287,6 +287,49 @@ describe('editing alongside settings updates', () => {
     expect(form.resendConfig.from).toBe(next.resendConfig.from)
   })
 
+  it('keeps later credential edits when only submitted whitespace was normalized', () => {
+    const before = settingsFixture()
+    const form = cloneSettingsForForm(before)
+    const { appriseConfig, gotifyConfig, barkConfig } = form
+    appriseConfig.apiBaseUrl += ' '
+    appriseConfig.targets[0].name += ' '
+    gotifyConfig.url += ' '
+    barkConfig.serverUrl += ' '
+    const submitted = captureSubmittedFields(form, { appriseConfig, gotifyConfig, barkConfig })
+    appriseConfig.key = 'new key'
+    gotifyConfig.token = 'new token'
+    barkConfig.deviceKey = 'new device'
+    expect(mergeSettingsForForm(form, settingsFixture(), before, submitted)).toBe(false)
+    expect(form.appriseConfig).toEqual({ ...before.appriseConfig, key: 'new key' })
+    expect(form.gotifyConfig).toEqual({ ...before.gotifyConfig, token: 'new token' })
+    expect(form.barkConfig).toEqual({ ...before.barkConfig, deviceKey: 'new device' })
+  })
+
+  it('reloads a different server as a unit even if the user just trimmed the submitted value', () => {
+    const before = settingsFixture()
+    const form = cloneSettingsForForm(before)
+    const { appriseConfig, gotifyConfig, barkConfig } = form
+    appriseConfig.key += ' '
+    gotifyConfig.url += ' '
+    barkConfig.serverUrl += ' '
+    const submitted = captureSubmittedFields(form, { appriseConfig, gotifyConfig, barkConfig })
+    appriseConfig.key = appriseConfig.key.trim()
+    gotifyConfig.url = gotifyConfig.url.trim()
+    barkConfig.serverUrl = barkConfig.serverUrl.trim()
+    const server = settingsFixture()
+    server.appriseConfig.apiBaseUrl = 'https://second.example.invalid'
+    server.appriseConfig.key = 'second key'
+    server.gotifyConfig.url = 'https://second.example.invalid'
+    server.gotifyConfig.token = 'second token'
+    server.barkConfig.serverUrl = 'https://second.example.invalid'
+    server.barkConfig.deviceKey = 'second device'
+    const changed = mergeSettingsForForm(form, server, before, submitted)
+    expect(form.appriseConfig).toEqual(server.appriseConfig)
+    expect(form.gotifyConfig).toEqual(server.gotifyConfig)
+    expect(form.barkConfig).toEqual(server.barkConfig)
+    expect(changed).toBe(true)
+  })
+
   it('does not send a new local target to another Apprise server returned by a slow save', () => {
     const before = settingsFixture()
     const form = cloneSettingsForForm(before)

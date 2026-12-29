@@ -1,3 +1,4 @@
+import { AppriseConfigSchema, BarkConfigSchema, GotifyConfigSchema } from '@subtracker/shared'
 import type { Settings } from '@/types/api'
 import { normalizeAppTimezone } from '@/utils/timezone'
 
@@ -102,14 +103,18 @@ export function mergeSavedFields<T extends object>(form: T, incoming: T, previou
   }
 }
 
+function sameConnection<T extends object>(a: T, b: T, keys: readonly (keyof T)[]) {
+  return keys.every(key => sameField(a[key], b[key]))
+}
+
 // An address and the credentials sent to it must come from one edit.
 // On a divergent background update use the saved connection as a unit.
 export function reloadConflictingConnection<T extends object>(
   form: T, incoming: T, previous: T | undefined, keys: readonly (keyof T)[]
 ) {
   if (!previous) return false
-  const differs = (a: T, b: T) => keys.some(key => !sameField(a[key], b[key]))
-  if (!differs(form, previous) || !differs(incoming, previous) || !differs(form, incoming)) return false
+  if (sameConnection(form, previous, keys) || sameConnection(incoming, previous, keys) ||
+      sameConnection(form, incoming, keys)) return false
   for (const key of keys) form[key] = incoming[key]
   return true
 }
@@ -118,10 +123,20 @@ export function mergeSettingsForForm(
   form: SettingsPageForm, saved: Settings, previous?: Settings, submitted?: Partial<SettingsPageForm>
 ) {
   const next = cloneSettingsForForm(saved)
+  // Ignore normalization only if the entire returned connection matches
+  // what the API parsed. For a different connection, both conflict checks
+  // and field merging must use the same unmodified submission.
+  const parsed: Partial<SettingsPageForm> = { ...submitted }
+  if (submitted?.gotifyConfig) parsed.gotifyConfig = GotifyConfigSchema.safeParse(submitted.gotifyConfig).data ?? submitted.gotifyConfig
+  if (submitted?.barkConfig) parsed.barkConfig = BarkConfigSchema.safeParse(submitted.barkConfig).data ?? submitted.barkConfig
+  if (submitted?.appriseConfig) parsed.appriseConfig = AppriseConfigSchema.safeParse(submitted.appriseConfig).data ?? submitted.appriseConfig
   type Connection = 'smtpConfig' | 'resendConfig' | 'gotifyConfig' | 'barkConfig' |
     'telegramConfig' | 'appriseConfig' | 'aiConfig'
-  const conflict = <K extends Connection>(key: K, keys: (keyof SettingsPageForm[K])[]) =>
-    reloadConflictingConnection(form[key], next[key], submitted?.[key] ?? previous?.[key], keys)
+  const conflict = <K extends Connection>(key: K, keys: (keyof SettingsPageForm[K])[]) => {
+    const expected = parsed[key]
+    if (expected && sameConnection<SettingsPageForm[K]>(next[key], expected, keys)) return false
+    return reloadConflictingConnection(form[key], next[key], submitted?.[key] ?? previous?.[key], keys)
+  }
   const updated = [
     conflict('smtpConfig', ['host', 'port', 'secure', 'username', 'password', 'from']),
     conflict('resendConfig', ['apiBaseUrl', 'apiKey', 'from']),
