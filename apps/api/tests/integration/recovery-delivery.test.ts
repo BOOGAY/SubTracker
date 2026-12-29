@@ -36,6 +36,7 @@ function apprise(name: string) {
   return {
     apiBaseUrl: 'https://fixture.invalid',
     key: 'example',
+    ignoreSsl: false,
     targets: [{ id: name, name, url: 'mailto://' + name + '@example.invalid', enabled: true }]
   }
 }
@@ -65,6 +66,44 @@ async function holdFirst() {
 }
 
 describe('recovery notification dispatch with isolated SQLite and simulated targets', () => {
+  it.each(['label', 'disabled target', 'order', 'order with duplicate IDs'])('keeps a successful delivery after a change to %s', async change => {
+    const config = apprise('first')
+    config.targets.push({ ...apprise('disabled').targets[0], enabled: false }, apprise('second').targets[0])
+    if (change === 'order with duplicate IDs') config.targets[2].id = config.targets[0].id
+    await save({ appriseConfig: config })
+    const first = await holdFirst()
+    try {
+      if (change === 'label') config.targets[0].name = 'New label'
+      if (change === 'disabled target') config.targets[1].url = 'mailto://other@example.invalid'
+      if (change.startsWith('order')) config.targets.reverse()
+      await save({ appriseConfig: config })
+    } finally {
+      first.release()
+    }
+    expect((await first.pending).ok).toBe(true)
+    expect(await settings.getSetting(challengeKey, null)).toMatchObject({ username: 'demo' })
+  })
+
+  it.each(['enable', 'disable', 'url', 'api', 'key', 'tls'])('rejects a changed delivery destination (%s)', async change => {
+    const config = apprise('first')
+    config.targets.push({ ...apprise('other').targets[0], enabled: change === 'disable' })
+    await save({ appriseConfig: config })
+    const first = await holdFirst()
+    try {
+      if (change === 'enable') config.targets[1].enabled = true
+      if (change === 'disable') config.targets[1].enabled = false
+      if (change === 'tls') config.ignoreSsl = true
+      if (change === 'url') config.targets[0].url = 'mailto://replacement@example.invalid'
+      if (change === 'api') config.apiBaseUrl = 'https://another.invalid'
+      if (change === 'key') config.key = 'different'
+      await save({ appriseConfig: config })
+    } finally {
+      first.release()
+    }
+    expect((await first.pending).ok).toBe(false)
+    expect(await settings.getSetting(challengeKey, null)).toBeNull()
+  })
+
   it.each(['last channel', 'destination', 'switch'])('does not publish if the %s changes during delivery', async change => {
     const first = await holdFirst()
     try {
@@ -95,11 +134,13 @@ describe('recovery notification dispatch with isolated SQLite and simulated targ
     expect(await settings.getSetting(challengeKey, null)).toMatchObject({ username: 'demo' })
   })
 
-  it('lets a new destination receive its own request while an older notification is still pending', async () => {
+  it.each(['recipient', 'label'])('starts a fresh request after a %s change while an old send is queued', async change => {
     const first = await holdFirst()
     let second: ReturnType<typeof request> | undefined
     try {
-      await save({ appriseConfig: apprise('next') })
+      const config = apprise(change === 'recipient' ? 'next' : 'first')
+      config.targets[0].name = 'New label'
+      await save({ appriseConfig: config })
       second = request('demo', '::1')
       await vi.waitFor(() => expect(send.mock.calls.length).toBe(2))
       expect((await second).ok).toBe(true)

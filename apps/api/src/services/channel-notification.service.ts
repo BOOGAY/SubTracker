@@ -20,7 +20,7 @@ import {
 import { dispatchWebhookEvent } from './webhook.service'
 import { getAppTimezone, getNotificationChannelSettings, getResolvedAppLocale, getSetting, setSetting } from './settings.service'
 import { validateNotificationTargetUrl } from './notification-url.service'
-import { createAppriseTemporaryKey, hasAppriseTargets, hasEnabledAppriseTargets, sameAppriseDestination } from './apprise-config.service'
+import { createAppriseTemporaryKey, hasAppriseTargets, hasEnabledAppriseTargets, normalizeAppriseTarget, sameAppriseDestination } from './apprise-config.service'
 import { deleteAppriseConfig, sendAppriseWithConfig, syncAppriseConfig } from './apprise-notification.service'
 import { toIsoDate } from '../utils/date'
 import { formatDateInTimezone } from '../utils/timezone'
@@ -367,6 +367,16 @@ function isEnabled(channel: DirectChannel, settings: ChannelSettings) {
     (channel !== 'apprise' || hasEnabledAppriseTargets(settings.appriseConfig))
 }
 
+// Recovery goes to the enabled tag. A label edit or reordering must not
+// invalidate a delivered code. Keep the full snapshot checks in the send queue.
+function appriseRecoveryDestination({ apiBaseUrl, key, ignoreSsl, targets }: AppriseConfigInput) {
+  const recipients = targets.map(normalizeAppriseTarget)
+    .filter(target => target.enabled && target.id && target.name && target.url)
+    .map(({ id, url }) => ({ id, url }))
+    .sort((a, b) => a.url < b.url ? -1 : a.url > b.url ? 1 : 0)
+  return { apiBaseUrl, key, ignoreSsl, recipients }
+}
+
 function sameDestination(channel: DirectChannel, saved: ChannelSettings, current: ChannelSettings) {
   if (channel === 'apprise') return sameAppriseDestination(saved.appriseConfig, current.appriseConfig)
   if (channel === 'email' && saved.emailProvider !== current.emailProvider) return false
@@ -376,10 +386,15 @@ function sameDestination(channel: DirectChannel, saved: ChannelSettings, current
   return isDeepStrictEqual(saved[key], current[key])
 }
 
-export function sameRecoveryDestinations(saved: ChannelSettings, current: ChannelSettings) {
+export function sameRecoveryDestinations(saved: ChannelSettings, current: ChannelSettings, stage: 'queued' | 'delivered') {
   return (Object.keys(DIRECT_SENDERS) as DirectChannel[]).every(channel => {
     const active = isEnabled(channel, saved)
-    return active === isEnabled(channel, current) && (!active || sameDestination(channel, saved, current))
+    if (active !== isEnabled(channel, current)) return false
+    if (!active) return true
+    if (stage === 'delivered' && channel === 'apprise') {
+      return isDeepStrictEqual(appriseRecoveryDestination(saved.appriseConfig), appriseRecoveryDestination(current.appriseConfig))
+    }
+    return sameDestination(channel, saved, current)
   })
 }
 

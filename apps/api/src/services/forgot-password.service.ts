@@ -218,7 +218,7 @@ export async function requestForgotPasswordChallenge(
   const startedAt = Date.now()
   if (active && startedAt - active.snapshot.startedAt < REQUEST_COOLDOWN_MS &&
       credentials.passwordSalt === active.snapshot.passwordSalt &&
-      sameRecoveryDestinations(active.snapshot.channels, channels)) return active.result
+      sameRecoveryDestinations(active.snapshot.channels, channels, 'queued')) return active.result
 
   // Counter updates for different addresses may finish in reverse order.
   if (active && active.snapshot.sequence > sequence) return deliveryFailure()
@@ -270,7 +270,7 @@ async function deliverChallenge(
     if (!account || account.username !== credentials.username || account.passwordSalt !== credentials.passwordSalt) return false
     const channels = await getNotificationChannelSettings(tx)
     if (deliveries.get(credentials.username)?.snapshot !== credentials ||
-        !sameRecoveryDestinations(credentials.channels, channels)) return false
+        !sameRecoveryDestinations(credentials.channels, channels, 'delivered')) return false
 
     const now = Date.now()
     await setSetting(FORGOT_PASSWORD_CHALLENGE_KEY, {
