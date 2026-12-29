@@ -65,6 +65,69 @@ function deferredSync() {
   return { ready, release }
 }
 
+describe('tag budget editor preconditions', () => {
+  const tags = [{ id: 'work', name: 'Work' }, { id: 'video', name: 'Video' }]
+  const expectedTagBudgetState = {
+    baseCurrency: 'CNY', tagBudgets: { video: 100, work: 20 }, tags
+  }
+  const changes = { tagBudgets: { video: 100, work: 30 }, expectedTagBudgetState }
+
+  beforeEach(async () => {
+    await db.tag.deleteMany()
+    await db.tag.createMany({ data: [...tags].reverse() })
+    await settings.setSetting('baseCurrency', 'CNY')
+    await settings.setSetting('enableTagBudgets', true)
+    await settings.setSetting('tagBudgets', { work: 20, video: 100 })
+  })
+
+  it('accepts the original values in any order after an unrelated save, without storing metadata', async () => {
+    expect((await save({ monthlyBudgetBase: 123 })).statusCode).toBe(200)
+    const result = await save(changes)
+    expect(result.statusCode, result.body).toBe(200)
+    expect(await settings.getAppSettings()).toMatchObject({ monthlyBudgetBase: 123, tagBudgets: changes.tagBudgets })
+    expect(await db.setting.findUnique({ where: { key: 'expectedTagBudgetState' } })).toBeNull()
+    expect((await save({ tagBudgets: {} })).statusCode).toBe(200)
+    expect((await settings.getAppSettings()).tagBudgets).toEqual({})
+  })
+
+  it.each([
+    { tagBudgets: { video: 200, work: 20 } },
+    { baseCurrency: 'EUR' },
+    { enableTagBudgets: false }
+  ])('rejects the whole stale patch after a peer saves %o', async peer => {
+    expect((await save(peer)).statusCode).toBe(200)
+    const original = await db.setting.findMany({ orderBy: { key: 'asc' } })
+    const response = await save({ ...changes, monthlyBudgetBase: 123, appriseNotificationsEnabled: true })
+    expect(response.statusCode).toBe(409)
+    expect(response.json().error.code).toBe('tag_budget_conflict')
+    expect(await db.setting.findMany({ orderBy: { key: 'asc' } })).toEqual(original)
+    expect(sync).not.toHaveBeenCalled()
+  })
+
+  it('checks removed, renamed and duplicate tags within the save transaction', async () => {
+    const duplicate = { ...expectedTagBudgetState, tags: [tags[0], tags[0]] }
+    expect((await save({ ...changes, expectedTagBudgetState: duplicate })).statusCode).toBe(409)
+    await db.tag.update({ where: { id: 'work' }, data: { name: 'Home' } })
+    expect((await save(changes)).statusCode).toBe(409)
+    await db.tag.delete({ where: { id: 'work' } })
+    expect((await save(changes)).statusCode).toBe(409)
+    expect((await settings.getAppSettings()).tagBudgets).toEqual(expectedTagBudgetState.tagBudgets)
+  })
+
+  it('rejects an incomplete or detached precondition instead of silently dropping it', async () => {
+    expect((await save({ ...changes, expectedTagBudgetState: { tags } })).statusCode).toBe(422)
+    expect((await save({ expectedTagBudgetState })).statusCode).toBe(422)
+  })
+
+  it('commits only the first of two racing editors, leaving the other draft uncommitted', async () => {
+    const options = [changes, { ...changes, tagBudgets: { video: 200, work: 20 } }]
+    const responses = await Promise.all(options.map(save))
+    expect(responses.map(r => r.statusCode).sort()).toEqual([200, 409])
+    const winner = responses.findIndex(r => r.statusCode === 200)
+    expect((await settings.getAppSettings()).tagBudgets).toEqual(options[winner].tagBudgets)
+  })
+})
+
 describe('atomic settings patches', () => {
   it('rolls back the entire save before contacting Apprise if the target write fails', async () => {
     await settings.setSetting('baseCurrency', 'CNY')

@@ -146,9 +146,10 @@
       :show="tagBudgetModalVisible"
       :saving="saving"
       :changed="editorChanged"
-      :tags="tags"
-      :budgets="settings?.tagBudgets ?? {}"
-      :base-currency="baseCurrency"
+      :unavailable="editorUnavailable || rechecking"
+      :tags="openedState?.tags ?? []"
+      :budgets="openedState?.tagBudgets ?? {}"
+      :base-currency="openedState?.baseCurrency ?? baseCurrency"
       @close="tagBudgetModalVisible = false"
       @save="saveTagBudgets"
     />
@@ -156,7 +157,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, h, ref, watch } from 'vue'
+import { computed, h, ref, shallowRef, watch } from 'vue'
 import { useQueryClient } from '@tanstack/vue-query'
 import { useWindowSize } from '@vueuse/core'
 import { useRouter } from 'vue-router'
@@ -187,7 +188,7 @@ const auth = useAuthStore()
 const tagBudgetModalVisible = ref(false)
 const themeVars = useThemeVars()
 
-const { data: budgetStats, isError, isFetching, refetch } = useBudgetStatisticsQuery()
+const { data: budgetStats, isError, isFetching, isPaused, refetch } = useBudgetStatisticsQuery()
 
 const settingsQuery = useSettingsQuery()
 const { data: settings } = settingsQuery
@@ -197,9 +198,9 @@ const { data: tagsData } = tagsQuery
 const tags = computed(() => tagsData.value ?? [])
 
 watch(
-  () => settings.value?.enableTagBudgets,
-  (enabled) => {
-    if (enabled === false) {
+  [() => settings.value?.enableTagBudgets, tagBudgetModalVisible],
+  ([enabled, editing]) => {
+    if (enabled === false && !editing) {
       router.replace('/dashboard')
     }
   },
@@ -208,17 +209,31 @@ watch(
 
 const baseCurrency = computed(() => budgetStats.value?.baseCurrency ?? settings.value?.baseCurrency ?? 'CNY')
 const saving = ref(false)
+const rechecking = ref(false)
 const editorLoading = computed(() => settingsQuery.isFetching.value || tagsQuery.isFetching.value || isFetching.value)
-const editorUnavailable = computed(() => settingsQuery.isError.value || tagsQuery.isError.value ||
+const editorUnavailable = computed(() => settingsQuery.isError.value || tagsQuery.isError.value || isError.value ||
+  settingsQuery.isPaused.value || tagsQuery.isPaused.value || isPaused.value ||
   Boolean(settings.value && settings.value.baseCurrency !== baseCurrency.value))
-const editorReady = computed(() => Boolean(settings.value && tagsData.value && !saving.value &&
-  !editorUnavailable.value && !editorLoading.value && !isError.value))
-const editorVersion = computed(() => JSON.stringify([
-  baseCurrency.value, settings.value?.tagBudgets, tags.value.map(tag => tag.id)
-]))
-const openedVersion = ref('')
+const editorReady = computed(() => Boolean(settings.value?.enableTagBudgets && tagsData.value && !saving.value &&
+  !editorUnavailable.value && !editorLoading.value && !rechecking.value))
+// Keep the labels, currency and values that the user actually edited, even
+// when a conflicting write forces a refresh while the dialog is open.
+const editorState = computed(() => ({
+  baseCurrency: baseCurrency.value,
+  tagBudgets: { ...settings.value?.tagBudgets },
+  tags: tags.value.map(tag => ({ ...tag }))
+}))
+const openedState = shallowRef<typeof editorState.value>()
 let editingSession = ''
-const editorChanged = computed(() => editorUnavailable.value || isError.value || openedVersion.value !== editorVersion.value)
+const editorChanged = computed(() => {
+  const opened = openedState.value
+  const current = editorState.value
+  if (!opened || !settings.value?.enableTagBudgets || opened.baseCurrency !== current.baseCurrency) return true
+  const names = new Map(current.tags.map(tag => [tag.id, tag.name]))
+  return opened.tags.length !== names.size || opened.tags.some(tag => names.get(tag.id) !== tag.name) ||
+    Object.keys(opened.tagBudgets).length !== Object.keys(current.tagBudgets).length ||
+    Object.entries(opened.tagBudgets).some(([id, amount]) => current.tagBudgets[id] !== amount)
+})
 
 function openEditor() {
   if (!editorReady.value) return
@@ -227,7 +242,7 @@ function openEditor() {
     return
   }
   editingSession = auth.token
-  openedVersion.value = editorVersion.value
+  openedState.value = editorState.value
   tagBudgetModalVisible.value = true
 }
 
@@ -350,7 +365,9 @@ const columns = [
 ]
 
 async function saveTagBudgets(tagBudgets: Record<string, number>) {
-  if (saving.value || !tagBudgetModalVisible.value || editorChanged.value) return
+  const opened = openedState.value
+  if (!opened || saving.value || rechecking.value || editorUnavailable.value ||
+      !tagBudgetModalVisible.value || editorChanged.value) return
   if (editingSession !== getStoredToken() || editingSession !== auth.token) {
     message.error(t('common.errors.sessionChanged'))
     return
@@ -358,7 +375,14 @@ async function saveTagBudgets(tagBudgets: Record<string, number>) {
   saving.value = true
   const finishWrite = beginSettingsWrite()
   try {
-    const result = await api.updateSettings({ tagBudgets })
+    const result = await api.updateSettings({
+      tagBudgets,
+      expectedTagBudgetState: {
+        baseCurrency: opened.baseCurrency,
+        tagBudgets: opened.tagBudgets,
+        tags: opened.tags.map(({ id, name }) => ({ id, name }))
+      }
+    })
     tagBudgetModalVisible.value = false
     await cacheSavedSettings(queryClient, result)
     message.success(t('budgets.messages.saved'))
@@ -371,7 +395,12 @@ async function saveTagBudgets(tagBudgets: Record<string, number>) {
   } catch (error) {
     // A lost response does not prove the write failed. Refresh the saved
     // values before another edit without discarding the open draft.
-    if (editingSession === getStoredToken()) await reloadEditor()
+    if (editingSession === getStoredToken()) {
+      // A paused refetch can last until the next connection. Block a new
+      // submission, but let the user close the dialog while offline.
+      rechecking.value = true
+      void reloadEditor().finally(() => { rechecking.value = false })
+    }
     message.error(error instanceof Error ? error.message : t('common.errors.requestFailed'))
   } finally {
     saving.value = false

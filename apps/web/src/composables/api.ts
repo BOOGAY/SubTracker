@@ -379,7 +379,11 @@ export const api = {
     return settings
   },
 
-  async updateSettings(payload: Partial<Settings>) {
+  async updateSettings(payload: Partial<Settings> & {
+    expectedTagBudgetState?: Pick<Settings, 'baseCurrency' | 'tagBudgets'> & {
+      tags: Array<{ id: string; name: string }>
+    }
+  }) {
     // Every PATCH returns a complete snapshot. Keep independent sections in
     // click order so a slow first response cannot restore an older snapshot.
     const revision = getSessionRevision()

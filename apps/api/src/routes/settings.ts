@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from 'node:util'
 import { FastifyInstance } from 'fastify'
+import { z } from 'zod'
 import { prisma } from '../db'
 import {
   AppriseConfigSchema,
@@ -433,6 +435,16 @@ async function syncSavedApprise(config: SettingsInput['appriseConfig'], locale: 
   })
 }
 
+// Older clients can still send a plain settings patch. Only the tag editor
+// sends this precondition, which must never be stored as a setting.
+const settingsPatchSchema = SettingsSchema.partial().extend({
+  expectedTagBudgetState: z.object({
+    baseCurrency: z.string().length(3),
+    tagBudgets: z.record(z.string(), z.number().nonnegative()),
+    tags: z.array(z.object({ id: z.string(), name: z.string() }))
+  }).optional()
+}).refine(data => !data.expectedTagBudgetState || data.tagBudgets !== undefined)
+
 export async function settingsRoutes(app: FastifyInstance) {
   app.get('/settings/export/backup', async (_request, reply) => {
     const archive = await createSubtrackerBackupArchive()
@@ -455,18 +467,31 @@ export async function settingsRoutes(app: FastifyInstance) {
       })
     }
 
-    const parsed = SettingsSchema.partial().safeParse(request.body)
+    const parsed = settingsPatchSchema.safeParse(request.body)
     if (!parsed.success) {
       return sendError(reply, 422, 'validation_error', 'api.errors.validation.invalidSettingsPayload', parsed.error.flatten(), {
         locale
       })
     }
 
+    const { expectedTagBudgetState: expected, ...changes } = parsed.data
     const result = await prisma.$transaction(async tx => {
       const currentSettings = await getAppSettings(tx)
+      if (expected) {
+        if (!currentSettings.enableTagBudgets || currentSettings.baseCurrency !== expected.baseCurrency ||
+            !isDeepStrictEqual(currentSettings.tagBudgets, expected.tagBudgets)) {
+          return { conflict: true } as const
+        }
+        const tags = await tx.tag.findMany({ select: { id: true, name: true } })
+        const names = new Map(expected.tags.map(tag => [tag.id, tag.name]))
+        if (names.size !== expected.tags.length || tags.length !== names.size ||
+            tags.some(tag => names.get(tag.id) !== tag.name)) {
+          return { conflict: true } as const
+        }
+      }
       let patch
       try {
-        patch = prepareSettingsPatch(parsed.data, currentSettings, locale)
+        patch = prepareSettingsPatch(changes, currentSettings, locale)
       } catch (error) {
         return { error: error instanceof Error ? error.message : 'api.errors.validation.invalidSettingsPayload' } as const
       }
@@ -476,6 +501,9 @@ export async function settingsRoutes(app: FastifyInstance) {
       return { settings: await getAppSettings(tx), appriseTouched: patch.appriseTouched } as const
     })
 
+    if ('conflict' in result) {
+      return sendError(reply, 409, 'tag_budget_conflict', 'budgets.editorChanged', undefined, { locale })
+    }
     if (result.error !== undefined) {
       return sendError(reply, 422, 'validation_error', result.error, undefined, { locale })
     }

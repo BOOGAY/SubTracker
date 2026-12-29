@@ -1,6 +1,7 @@
 <template>
   <n-modal :show="show" preset="card" :title="t('tags.budget.title')" :style="modalStyle" :closable="!saving" :mask-closable="!saving" :close-on-esc="!saving" @update:show="handleShowChange">
     <n-alert v-if="changed" type="warning">{{ t('budgets.editorChanged') }}</n-alert>
+    <n-alert v-else-if="unavailable" type="warning">{{ t('budgets.editorUnavailable') }}</n-alert>
     <div class="modal-intro">
       {{ t('tags.budget.description') }}
     </div>
@@ -15,7 +16,7 @@
         </div>
         <n-input-number
           v-model:value="draftBudgets[tag.id]"
-          :disabled="saving || changed"
+          :disabled="blocked"
           :min="0"
           :precision="2"
           :placeholder="t('tags.budget.budgetPlaceholder', { currency: baseCurrency })"
@@ -27,8 +28,8 @@
     <template #footer>
       <n-space justify="end">
         <n-button :disabled="saving" @click="emit('close')">{{ t('common.actions.cancel') }}</n-button>
-        <n-button :disabled="saving || changed" @click="resetDraft">{{ t('common.actions.reset') }}</n-button>
-        <n-button type="primary" :loading="saving" :disabled="saving || changed" @click="handleSave">{{ t('common.actions.save') }}</n-button>
+        <n-button :disabled="blocked" @click="resetDraft">{{ t('common.actions.reset') }}</n-button>
+        <n-button type="primary" :loading="saving" :disabled="blocked" @click="handleSave">{{ t('common.actions.save') }}</n-button>
       </n-space>
     </template>
   </n-modal>
@@ -44,6 +45,7 @@ const props = defineProps<{
   show: boolean
   saving: boolean
   changed: boolean
+  unavailable: boolean
   tags: Tag[]
   budgets: Record<string, number>
   baseCurrency: string
@@ -56,6 +58,7 @@ const emit = defineEmits<{
 
 const keyword = ref('')
 const draftBudgets = reactive<Record<string, number | null>>({})
+const blocked = computed(() => props.saving || props.changed || props.unavailable)
 
 const modalStyle = {
   width: 'min(760px, calc(100vw - 32px))'
@@ -93,7 +96,7 @@ function handleShowChange(value: boolean) {
 }
 
 function handleSave() {
-  if (props.saving || props.changed) return
+  if (blocked.value) return
   const nextBudgets: Record<string, number> = {}
   for (const tag of props.tags) {
     const value = draftBudgets[tag.id]
