@@ -1556,6 +1556,7 @@ export default {
         imageBufferEmpty: '图片内容为空',
         logoRemoteUnavailable: '远程 Logo 下载失败或图片不可用',
         logoFilenameInvalid: '无效的 Logo 文件名',
+        logoUnavailable: '该 Logo 已不可用，请重新选择或清除后保存',
         logoInUseCannotDelete: '该 Logo 已被订阅使用，不能删除',
         renewFailed: '续订失败',
         renewalConflict: '订阅已变更，本次未记账。请刷新后核对续费日期。',

@@ -29,6 +29,7 @@ import {
   syncNotificationPlans
 } from '../services/notification-plan-sync.service'
 import { calculateSubscriptionRemainingValue } from '../services/subscription-value.service'
+import { logoStorage } from '../services/logo-storage'
 import { flattenSubscriptionTags, normalizeTagIds, replaceSubscriptionTags } from '../services/tag.service'
 import {
   deleteLocalLogoFromLibrary,
@@ -242,6 +243,12 @@ async function buildSubscriptionDetailResponse(
 
 function sendInvalidBillingInterval(reply: FastifyReply) {
   return sendError(reply, 422, 'invalid_billing_interval', 'api.errors.subscriptions.invalidBillingInterval')
+}
+
+class LogoUnavailable extends Error {}
+
+function sendLogoUnavailable(reply: FastifyReply) {
+  return sendError(reply, 409, 'logo_unavailable', 'api.errors.subscriptions.logoUnavailable')
 }
 
 export async function subscriptionRoutes(app: FastifyInstance) {
@@ -631,6 +638,8 @@ export async function subscriptionRoutes(app: FastifyInstance) {
 
     const timezone = await getAppTimezone()
 
+    const releaseLogo = await logoStorage.retainReference(normalizedLogo.logoUrl)
+    if (!releaseLogo) return sendLogoUnavailable(reply)
     const created = await prisma.$transaction(async (tx) => {
       const subscription = await tx.subscription.create({
         data: {
@@ -665,7 +674,7 @@ export async function subscriptionRoutes(app: FastifyInstance) {
         where: { id: subscription.id },
         include: subscriptionInclude
       })
-    })
+    }).finally(releaseLogo)
 
     await appendSubscriptionOrder(created.id)
     return sendCreated(reply, flattenSubscriptionTags(created))
@@ -725,6 +734,7 @@ export async function subscriptionRoutes(app: FastifyInstance) {
 
     try {
       const timezone = await getAppTimezone()
+      const releaseLogo = await logoStorage.retainReference(normalizedLogo?.logoUrl)
       const updated = await prisma.$transaction(async (tx) => {
         const tagIds = payload.tagIds !== undefined ? normalizeTagIds(payload.tagIds) : null
         const existing = await tx.subscription.findUnique({
@@ -734,6 +744,9 @@ export async function subscriptionRoutes(app: FastifyInstance) {
         if (!existing) {
           throw new Error('api.errors.subscriptions.notFound')
         }
+
+        // Missing images on legacy rows must not block unrelated edits.
+        if (!releaseLogo && existing.logoUrl !== normalizedLogo?.logoUrl) throw new LogoUnavailable()
 
         // Validate partial edits against the same snapshot used for the write.
         // Unrelated edits (including pausing a legacy row) must remain possible.
@@ -798,10 +811,11 @@ export async function subscriptionRoutes(app: FastifyInstance) {
           where: { id: subscription.id },
           include: subscriptionInclude
         })
-      })
+      }).finally(releaseLogo)
 
       return sendOk(reply, flattenSubscriptionTags(updated))
     } catch (error) {
+      if (error instanceof LogoUnavailable) return sendLogoUnavailable(reply)
       if (error instanceof InvalidBillingInterval) return sendInvalidBillingInterval(reply)
       if (error instanceof NotificationPlanConflict) {
         return sendError(reply, 409, 'notification_plan_conflict', 'api.errors.validation.notificationPlansChanged', undefined, {

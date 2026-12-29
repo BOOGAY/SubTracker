@@ -1559,6 +1559,7 @@ Hard requirements:
         imageBufferEmpty: 'The image content is empty',
         logoRemoteUnavailable: 'Failed to download the remote logo or the image is unavailable',
         logoFilenameInvalid: 'Invalid logo filename',
+        logoUnavailable: 'This logo is unavailable. Please choose another logo or clear it before saving.',
         logoInUseCannotDelete: 'This logo is currently used by subscriptions and cannot be deleted',
         renewFailed: 'Renew failed',
         renewalConflict: 'The subscription changed. No payment was recorded. Refresh and check the renewal date.',

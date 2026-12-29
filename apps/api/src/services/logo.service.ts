@@ -1,4 +1,4 @@
-import { mkdir, readdir, stat, unlink } from 'node:fs/promises'
+import { lstat, mkdir, readdir, unlink } from 'node:fs/promises'
 import crypto from 'node:crypto'
 import path from 'node:path'
 import { prisma } from '../db'
@@ -512,10 +512,6 @@ function dedupeBy<T>(items: T[], getKey: (item: T) => string) {
   return result
 }
 
-function filenameFromLogoUrl(logoUrl: string) {
-  return path.basename(new URL(logoUrl, 'http://localhost').pathname)
-}
-
 export async function searchSubscriptionLogos(
   params: { name: string; websiteUrl?: string; tagName?: string },
   locale: AppLocale = DEFAULT_APP_LOCALE
@@ -724,19 +720,17 @@ export async function getLocalLogoLibrary() {
     }
   })
 
-  const map = new Map<string, LogoSearchResultDto>()
-
+  const usage = new Map<string, LogoSearchResultDto>()
   for (const row of localSubscriptions) {
     if (!row.logoUrl) continue
-    const existing = map.get(row.logoUrl)
-    const filename = filenameFromLogoUrl(row.logoUrl)
+    const id = logoStorage.key(row.logoUrl)
+    const existing = usage.get(id)
     if (!existing) {
-      map.set(row.logoUrl, {
+      usage.set(id, {
         label: row.name,
         logoUrl: row.logoUrl,
         source: row.logoSource ?? 'local',
         isLocal: true,
-        filename,
         updatedAt: row.updatedAt.toISOString(),
         usageCount: 1,
         relatedSubscriptionNames: [row.name]
@@ -752,31 +746,37 @@ export async function getLocalLogoLibrary() {
     }
   }
 
+  // Only offer real files. Reuse existing legacy formats, but keep the
+  // supported extension list for unused images discovered on disk.
   const files = await readdir(logoDir)
-  for (const file of files) {
-    if (logoStorage.isPending(file) || !/\.(?:png|jpe?g|webp|svg)$/i.test(file)) continue
-    const logoUrl = `/static/logos/${file}`
-    if (map.has(logoUrl)) continue
-
-    const filePath = path.join(logoDir, file)
-    const info = await stat(filePath).catch((error: NodeJS.ErrnoException) => {
+  const library: LogoSearchResultDto[] = []
+  async function inspect(filename: string) {
+    const logoUrl = `/static/logos/${filename}`
+    const used = usage.get(logoStorage.key(logoUrl))
+    if (!used && !/\.(?:png|jpe?g|webp|svg)$/i.test(filename)) return null
+    const info = await lstat(path.join(logoDir, filename)).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOENT') throw error
       return null
     })
-    if (!info?.isFile() || !info.size) continue
-    map.set(logoUrl, {
+    if (!info?.isFile() || !info.size || logoStorage.isPending(filename)) return null
+    if (used) return { ...used, logoUrl, filename }
+    return {
       label: getLogoMessage(DEFAULT_APP_LOCALE, 'logos.library.unusedLogo'),
       logoUrl,
       source: 'local-file',
       isLocal: true,
-      filename: file,
+      filename,
       updatedAt: info.mtime.toISOString(),
       usageCount: 0,
       relatedSubscriptionNames: []
-    })
+    }
   }
 
-  return Array.from(map.values()).sort((a, b) => {
+  for (let i = 0; i < files.length; i += 16) {
+    const checked = await Promise.all(files.slice(i, i + 16).map(inspect))
+    for (const item of checked) if (item) library.push(item)
+  }
+  return library.sort((a, b) => {
     const updatedDiff = new Date(b.updatedAt ?? 0).valueOf() - new Date(a.updatedAt ?? 0).valueOf()
     if (updatedDiff !== 0) return updatedDiff
     return (b.usageCount ?? 0) - (a.usageCount ?? 0)
@@ -790,18 +790,25 @@ export async function deleteLocalLogoFromLibrary(filename: string, locale: AppLo
   }
 
   const logoUrl = `/static/logos/${safeName}`
-  const usageCount = await prisma.subscription.count({
-    where: {
-      logoUrl
-    }
-  })
-
-  if (usageCount > 0 || logoStorage.isPending(safeName)) {
+  const release = logoStorage.beginDeletion(safeName)
+  if (!release) {
     throw new Error(getLogoMessage(locale, 'api.errors.subscriptions.logoInUseCannotDelete'))
   }
-
-  const filePath = path.join(logoDir, safeName)
-  await unlink(filePath)
+  try {
+    // SQLite equality is case sensitive even on Windows volumes.
+    const inUse = process.platform === 'win32'
+      ? (await prisma.subscription.findMany({
+          where: { logoUrl: { startsWith: '/static/logos/' } },
+          select: { logoUrl: true }
+        })).some(row => row.logoUrl && logoStorage.key(row.logoUrl) === logoStorage.key(logoUrl))
+      : await prisma.subscription.count({ where: { logoUrl } }) > 0
+    if (inUse) {
+      throw new Error(getLogoMessage(locale, 'api.errors.subscriptions.logoInUseCannotDelete'))
+    }
+    await unlink(path.join(logoDir, safeName))
+  } finally {
+    release()
+  }
 
   return {
     filename: safeName,
