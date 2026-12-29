@@ -14,12 +14,12 @@
             <div class="budget-progress-row">
               <n-progress
                 type="line"
-                :percentage="formatPercentage(budgetStats.budgetSummary.monthly.ratio)"
+                :percentage="budgetBarPercentage(budgetStats.budgetSummary.monthly.ratio)"
                 :status="progressStatus(budgetStats.budgetSummary.monthly.status)"
                 :show-indicator="false"
               />
               <span class="budget-progress-value" :class="progressValueClass(budgetStats.budgetSummary.monthly.status)">
-                {{ formatPercentage(budgetStats.budgetSummary.monthly.ratio) }}%
+                {{ formatBudgetUsage(budgetStats.budgetSummary.monthly.ratio) }}
               </span>
             </div>
             <div class="budget-meta">
@@ -40,12 +40,12 @@
             <div class="budget-progress-row">
               <n-progress
                 type="line"
-                :percentage="formatPercentage(budgetStats.budgetSummary.yearly.ratio)"
+                :percentage="budgetBarPercentage(budgetStats.budgetSummary.yearly.ratio)"
                 :status="progressStatus(budgetStats.budgetSummary.yearly.status)"
                 :show-indicator="false"
               />
               <span class="budget-progress-value" :class="progressValueClass(budgetStats.budgetSummary.yearly.status)">
-                {{ formatPercentage(budgetStats.budgetSummary.yearly.ratio) }}%
+                {{ formatBudgetUsage(budgetStats.budgetSummary.yearly.ratio) }}
               </span>
             </div>
             <div class="budget-meta">
@@ -114,7 +114,7 @@
                   <div v-for="tag in budgetStats.tagBudgetSummary.topTags" :key="tag.tagId" class="top-tags__item">
                     <div class="top-tags__name">{{ tag.name }}</div>
                     <div class="top-tags__meta">
-                      <span :class="progressValueClass(tag.status)">{{ formatPercentage(tag.ratio) }}%</span>
+                      <span :class="progressValueClass(tag.status)">{{ formatBudgetUsage(tag.ratio) }}</span>
                       <span>{{ formatMoney(tag.spent, baseCurrency) }} / {{ formatMoney(tag.budget, baseCurrency) }}</span>
                     </div>
                   </div>
@@ -163,6 +163,7 @@ import PageHeader from '@/components/PageHeader.vue'
 import TagBudgetSettingsModal from '@/components/TagBudgetSettingsModal.vue'
 import type { BudgetStatistics, TagBudgetUsage } from '@/types/api'
 import { useLocalizedMessage } from '@/utils/localized-message'
+import { budgetBarPercentage, formatBudgetUsage } from '@/utils/budget-usage'
 
 const walletOutline = WalletOutline
 const { width } = useWindowSize()
@@ -204,7 +205,7 @@ const summaryCards = computed(() => {
 })
 
 const tagBudgetOption = computed(() => {
-  const usage = budgetStats.value?.tagBudgetUsage ?? []
+  const usage = (budgetStats.value?.tagBudgetUsage ?? []).filter(item => item.ratio !== null)
   if (!usage.length) return null
 
   return {
@@ -219,7 +220,7 @@ const tagBudgetOption = computed(() => {
         if (!row) return ''
         return [
           `${row.name}`,
-          `${t('budgets.labels.usageRate')}：${formatPercentage(row.ratio)}%`,
+          `${t('budgets.labels.usageRate')}：${formatBudgetUsage(row.ratio)}`,
           `${t('budgets.labels.spent')}：${formatMoney(row.spent, baseCurrency.value)}`,
           `${t('budgets.labels.budget')}：${formatMoney(row.budget, baseCurrency.value)}`
         ].join('<br/>')
@@ -241,7 +242,7 @@ const tagBudgetOption = computed(() => {
       {
         type: 'bar',
         data: usage.map((item) => ({
-          value: Number((item.ratio * 100).toFixed(2)),
+          value: (item.ratio ?? 0) * 100,
           itemStyle: {
             color: item.status === 'over' ? '#ef4444' : item.status === 'warning' ? '#f59e0b' : '#2563eb'
           }
@@ -281,7 +282,7 @@ const columns = [
         {
           class: progressValueClass(row.status)
         },
-        `${formatPercentage(row.ratio)}%`
+        formatBudgetUsage(row.ratio)
       )
   },
   {
@@ -317,11 +318,6 @@ async function saveTagBudgets(tagBudgets: Record<string, number>) {
 
 function formatMoney(amount: number, currency: string) {
   return `${currency} ${amount.toFixed(2)}`
-}
-
-function formatPercentage(ratio?: number | null) {
-  const raw = (ratio ?? 0) * 100
-  return Math.round(raw * 100) / 100
 }
 
 function progressStatus(status: BudgetStatistics['budgetSummary']['monthly']['status']) {

@@ -109,6 +109,10 @@ Calendar dates stay as written. The preview converts offset timestamps and Unix 
 
 JSON prices can use formats such as `12,99 €`, `1.234,56 EUR` and `USD 1,234.56`. A single group such as `1,234` means 1234, while `1.234` is a decimal. A missing currency defaults to your base currency with a warning. Use explicit three-letter codes where possible. Check the warnings for rows skipped due to invalid payment dates, malformed prices or unsupported currencies.
 
+## Budget usage
+
+Estimates add prorated costs before rounding totals to cents. Warnings start at 80%. Spending above the limit counts as over budget. Zero disables a monthly or yearly limit. For tags, leave the limit blank to omit it. An explicit zero tag limit flags any spending and returns `ratio: null` because a percentage is undefined. Historical payments are unchanged.
+
 ## Calendar amounts and exchange rates
 
 Update the web and API services together. In `GET /api/v1/calendar/events`, each event keeps its original `amount` and `currency`. The API returns `baseCurrency`, `rateIsStale`, and a nullable `convertedAmount`. A null value means no usable quote is available. Older web builds expect a number. The current calendar hides incomplete day and month totals and marks retained quotes. Refresh rates in Settings when the provider recovers.

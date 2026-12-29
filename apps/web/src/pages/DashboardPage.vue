@@ -13,12 +13,12 @@
             <div class="budget-progress-row">
               <n-progress
                 type="line"
-                :percentage="formatBudgetPercentage(overview.budgetSummary.monthly.ratio)"
+                :percentage="budgetBarPercentage(overview.budgetSummary.monthly.ratio)"
                 :status="budgetProgressStatus(overview.budgetSummary.monthly.status)"
                 :show-indicator="false"
               />
               <span class="budget-progress-value" :class="progressValueClass(overview.budgetSummary.monthly.status)">
-                {{ formatBudgetPercentage(overview.budgetSummary.monthly.ratio) }}%
+                {{ formatBudgetUsage(overview.budgetSummary.monthly.ratio) }}
               </span>
             </div>
             <div class="budget-meta">
@@ -39,12 +39,12 @@
             <div class="budget-progress-row">
               <n-progress
                 type="line"
-                :percentage="formatBudgetPercentage(overview.budgetSummary.yearly.ratio)"
+                :percentage="budgetBarPercentage(overview.budgetSummary.yearly.ratio)"
                 :status="budgetProgressStatus(overview.budgetSummary.yearly.status)"
                 :show-indicator="false"
               />
               <span class="budget-progress-value" :class="progressValueClass(overview.budgetSummary.yearly.status)">
-                {{ formatBudgetPercentage(overview.budgetSummary.yearly.ratio) }}%
+                {{ formatBudgetUsage(overview.budgetSummary.yearly.ratio) }}
               </span>
             </div>
             <div class="budget-meta">
@@ -77,12 +77,12 @@
                   <strong class="text-danger">{{ overview.tagBudgetSummary.overBudgetCount }}</strong>
                 </div>
               </div>
-              <div class="tag-budget-summary__top">
+              <div v-if="overview.tagBudgetSummary.topTags.length" class="tag-budget-summary__top">
                 <div class="tag-budget-summary__title">{{ t('dashboard.labels.topUsageRate') }}</div>
                 <div class="tag-budget-summary__items">
                   <div v-for="tag in overview.tagBudgetSummary.topTags" :key="tag.tagId" class="tag-budget-summary__item">
                     <span class="tag-budget-summary__name">{{ tag.name }}</span>
-                    <span :class="progressValueClass(tag.status)">{{ formatBudgetPercentage(tag.ratio) }}%</span>
+                    <span :class="progressValueClass(tag.status)">{{ formatBudgetUsage(tag.ratio) }}</span>
                   </div>
                 </div>
               </div>
@@ -128,6 +128,7 @@ import StatCard from '@/components/StatCard.vue'
 import type { StatisticsOverview } from '@/types/api'
 import { getSubscriptionStatusTagType, getSubscriptionStatusText } from '@/utils/subscription-status'
 import { formatDateInTimezone } from '@/utils/timezone'
+import { budgetBarPercentage, formatBudgetUsage } from '@/utils/budget-usage'
 
 const { width } = useWindowSize()
 const gridOutline = GridOutline
@@ -240,11 +241,6 @@ const columns = computed(() => [
 
 function formatMoney(amount: number, currency: string) {
   return `${currency} ${amount.toFixed(2)}`
-}
-
-function formatBudgetPercentage(ratio?: number | null) {
-  const raw = (ratio ?? 0) * 100
-  return Math.round(raw * 100) / 100
 }
 
 function budgetProgressStatus(status?: 'normal' | 'warning' | 'over') {

@@ -723,7 +723,7 @@ export interface DashboardOverview {
       name: string
       budget: number
       spent: number
-      ratio: number
+      ratio: number | null
       remaining: number
       overBudget: number
       status: 'normal' | 'warning' | 'over'
@@ -737,7 +737,7 @@ export interface DashboardOverview {
     name: string
     budget: number
     spent: number
-    ratio: number
+    ratio: number | null
     remaining: number
     overBudget: number
     status: 'normal' | 'warning' | 'over'

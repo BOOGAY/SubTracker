@@ -103,8 +103,8 @@ function buildSummaryInput(overview: DashboardOverview) {
     .filter((item) => item.count > 0 || item.amount > 0)
     .slice(0, 10)
   const tagBudgetUsageTop = (overview.tagBudgetUsage ?? [])
-    .filter((item) => item.ratio > 0 || item.spent > 0)
-    .sort((a, b) => b.ratio - a.ratio || b.spent - a.spent)
+    .filter((item) => (item.ratio ?? 0) > 0 || item.spent > 0)
+    .sort((a, b) => (b.ratio ?? 0) - (a.ratio ?? 0) || b.spent - a.spent)
     .slice(0, 6)
 
   return {

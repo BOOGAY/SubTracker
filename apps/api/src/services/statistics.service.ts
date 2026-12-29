@@ -1,7 +1,8 @@
 import { getMessage } from '@subtracker/shared'
+import { Prisma } from '@prisma/client'
 import { prisma } from '../db'
 import { ensureExchangeRates } from './exchange-rate.service'
-import { convertAmount } from '../utils/money'
+import { convertAmount, roundMoney } from '../utils/money'
 import { getAppSettings, getResolvedAppLocale } from './settings.service'
 import { projectRenewalEvents } from './projected-renewal.service'
 import { formatDateInTimezone } from '../utils/timezone'
@@ -25,7 +26,7 @@ interface TagBudgetUsageEntry {
   name: string
   budget: number
   spent: number
-  ratio: number
+  ratio: number | null
   remaining: number
   overBudget: number
   status: BudgetStatus
@@ -67,21 +68,33 @@ async function fetchStatisticsSubscriptions() {
   })
 }
 
-function monthlyFactor(unit: string, count: number) {
-  if (!Number.isSafeInteger(count) || count <= 0) return 0
+// Prorate in decimal, accumulating fractional cents until the report
+// boundary. A yearly price of 115.02 is exactly 9.585 per month.
+// Keep guard digits for recurring fractions, without changing Prisma's
+// process-wide precision. Three copies of 0.22 / 12 must sum to 0.055.
+const Estimate = Prisma.Decimal.clone({ precision: 40 })
+const zero = new Estimate(0)
+
+function roundedCost(amount: Prisma.Decimal) {
+  return amount.toSignificantDigits(24).toDecimalPlaces(2, Estimate.ROUND_HALF_UP).toNumber()
+}
+
+function monthlyCost(amount: number, unit: string, count: number) {
+  if (!Number.isSafeInteger(count) || count <= 0) return zero
+  const price = new Estimate(amount)
   switch (unit) {
     case 'day':
-      return 30 / count
+      return price.times(30).div(count)
     case 'week':
-      return 4.345 / count
+      return price.times('4.345').div(count)
     case 'month':
-      return 1 / count
+      return price.div(count)
     case 'quarter':
-      return 1 / (count * 3)
+      return price.div(count * 3)
     case 'year':
-      return 1 / (count * 12)
+      return price.div(count * 12)
     default:
-      return 1
+      return price
   }
 }
 
@@ -92,17 +105,18 @@ function resolveBudgetStatus(ratio: number | null): BudgetStatus {
   return 'normal'
 }
 
-function buildBudgetEntry(spent: number, budget: number | null | undefined): BudgetEntry {
-  const normalizedBudget = budget ?? null
-  const ratio = normalizedBudget && normalizedBudget > 0 ? Number((spent / normalizedBudget).toFixed(4)) : null
-  const overBudget =
-    normalizedBudget && normalizedBudget > 0 ? Number(Math.max(spent - normalizedBudget, 0).toFixed(2)) : 0
+function buildBudgetEntry(spent: Prisma.Decimal, budget: number | null | undefined): BudgetEntry {
+  // Compare the same monetary amounts users see. Rounding the ratio first
+  // can turn 799.99/1000 into a warning or miss an excess of one cent.
+  const cost = roundedCost(spent)
+  const limit = budget == null ? null : roundedCost(new Estimate(budget))
+  const ratio = limit && limit > 0 ? Math.round(cost * 100) / Math.round(limit * 100) : null
 
   return {
-    spent: Number(spent.toFixed(2)),
-    budget: normalizedBudget === null ? null : Number(normalizedBudget.toFixed(2)),
+    spent: cost,
+    budget: limit,
     ratio,
-    overBudget,
+    overBudget: limit && limit > 0 ? roundMoney(Math.max(cost - limit, 0)) : 0,
     status: resolveBudgetStatus(ratio)
   }
 }
@@ -171,16 +185,15 @@ async function buildStatisticsState() {
   const baseCurrency = appSettings.baseCurrency
   const rates = await ensureExchangeRates(baseCurrency)
 
-  let monthlyEstimatedBase = 0
-  let yearlyEstimatedBase = 0
+  let monthlyEstimatedBase = zero
 
-  const tagSpendMap = new Map<string, number>()
-  const tagBudgetMap = new Map<string, { name: string; spent: number }>()
+  const tagSpendMap = new Map<string, Prisma.Decimal>()
+  const tagBudgetMap = new Map<string, { name: string; spent: Prisma.Decimal }>()
   const statusDistributionMap = new Map<string, number>()
-  const renewalModeMap = new Map<'auto' | 'manual', { count: number; amount: number }>([
-    ['auto', { count: 0, amount: 0 }],
-    ['manual', { count: 0, amount: 0 }]
-  ])
+  const renewalModes = {
+    auto: { count: 0, amount: zero },
+    manual: { count: 0, amount: zero }
+  }
   const currencyDistributionMap = new Map<string, number>()
   const topSubscriptionsByMonthlyCost: TopSubscriptionEntry[] = []
 
@@ -199,23 +212,21 @@ async function buildStatisticsState() {
       rates.baseCurrency,
       rates.rates
     )
-    const monthly = baseAmount * monthlyFactor(subscription.billingIntervalUnit, subscription.billingIntervalCount)
-    monthlyEstimatedBase += monthly
-    yearlyEstimatedBase += monthly * 12
+    const monthly = monthlyCost(baseAmount, subscription.billingIntervalUnit, subscription.billingIntervalCount)
+    monthlyEstimatedBase = monthlyEstimatedBase.plus(monthly)
     topSubscriptionsByMonthlyCost.push({
       id: subscription.id,
       name: subscription.name,
       amount: subscription.amount,
       currency: subscription.currency,
-      monthlyAmountBase: Number(monthly.toFixed(2)),
+      monthlyAmountBase: roundedCost(monthly),
       baseCurrency
     })
 
     const modeKey = subscription.autoRenew ? 'auto' : 'manual'
-    const currentMode = renewalModeMap.get(modeKey) ?? { count: 0, amount: 0 }
+    const currentMode = renewalModes[modeKey]
     currentMode.count += 1
-    currentMode.amount += monthly
-    renewalModeMap.set(modeKey, currentMode)
+    currentMode.amount = currentMode.amount.plus(monthly)
 
     currencyDistributionMap.set(
       subscription.currency,
@@ -230,20 +241,20 @@ async function buildStatisticsState() {
 
     if (!tags.length) {
       const untaggedLabel = getMessage(locale, 'common.empty.noTags')
-      tagSpendMap.set(untaggedLabel, (tagSpendMap.get(untaggedLabel) ?? 0) + monthly)
+      tagSpendMap.set(untaggedLabel, (tagSpendMap.get(untaggedLabel) ?? zero).plus(monthly))
       continue
     }
 
-    const splitMonthly = monthly / tags.length
+    const splitMonthly = monthly.div(tags.length)
     for (const tag of tags) {
-      tagSpendMap.set(tag.name, (tagSpendMap.get(tag.name) ?? 0) + splitMonthly)
+      tagSpendMap.set(tag.name, (tagSpendMap.get(tag.name) ?? zero).plus(splitMonthly))
 
       if (appSettings.enableTagBudgets) {
         const current = tagBudgetMap.get(tag.id) ?? {
           name: tag.name,
-          spent: 0
+          spent: zero
         }
-        current.spent += splitMonthly
+        current.spent = current.spent.plus(splitMonthly)
         tagBudgetMap.set(tag.id, current)
       }
     }
@@ -256,30 +267,30 @@ async function buildStatisticsState() {
           const name = item?.name ?? tags.find((tag: { id: string; name: string }) => tag.id === tagId)?.name
           if (!name) return []
 
-          const spent = Number((item?.spent ?? 0).toFixed(2))
-          const ratio = budget > 0 ? Number((spent / budget).toFixed(4)) : 0
-          const remaining = Number(Math.max(budget - spent, 0).toFixed(2))
-          const overBudget = Number(Math.max(spent - budget, 0).toFixed(2))
+          const entry = buildBudgetEntry(item?.spent ?? zero, budget)
+          const limit = entry.budget ?? 0
+          const remaining = roundMoney(Math.max(limit - entry.spent, 0))
+          const overBudget = roundMoney(Math.max(entry.spent - limit, 0))
 
           return [
             {
               tagId,
               name,
-              budget: Number(budget.toFixed(2)),
-              spent,
-              ratio,
+              budget: limit,
+              spent: entry.spent,
+              ratio: entry.ratio,
               remaining,
               overBudget,
-              status: resolveBudgetStatus(ratio)
+              status: overBudget > 0 ? 'over' : entry.status
             }
           ]
         })
-        .sort((a, b) => b.ratio - a.ratio || b.spent - a.spent || a.name.localeCompare(b.name, 'zh-CN'))
+        .sort((a, b) => (b.ratio ?? -1) - (a.ratio ?? -1) || b.spent - a.spent || a.name.localeCompare(b.name, 'zh-CN'))
     : []
 
   const budgetSummary = {
     monthly: buildBudgetEntry(monthlyEstimatedBase, appSettings.monthlyBudgetBase),
-    yearly: buildBudgetEntry(yearlyEstimatedBase, appSettings.yearlyBudgetBase)
+    yearly: buildBudgetEntry(monthlyEstimatedBase.times(12), appSettings.yearlyBudgetBase)
   }
 
   const tagBudgetSummary = appSettings.enableTagBudgets
@@ -287,7 +298,7 @@ async function buildStatisticsState() {
         configuredCount: tagBudgetUsage.length,
         warningCount: tagBudgetUsage.filter((item) => item.status === 'warning').length,
         overBudgetCount: tagBudgetUsage.filter((item) => item.status === 'over').length,
-        topTags: tagBudgetUsage.slice(0, 3).map((item) => ({
+        topTags: tagBudgetUsage.filter(item => item.ratio !== null).slice(0, 3).map((item) => ({
           tagId: item.tagId,
           name: item.name,
           budget: item.budget,
@@ -303,8 +314,8 @@ async function buildStatisticsState() {
   return {
     appSettings,
     baseCurrency,
-    monthlyEstimatedBase: Number(monthlyEstimatedBase.toFixed(2)),
-    yearlyEstimatedBase: Number(yearlyEstimatedBase.toFixed(2)),
+    monthlyEstimatedBase: budgetSummary.monthly.spent,
+    yearlyEstimatedBase: budgetSummary.yearly.spent,
     projectedSubscriptions,
     rates,
     budgetSummary,
@@ -317,18 +328,18 @@ async function buildStatisticsState() {
     renewalModeDistribution: [
       {
         autoRenew: true,
-        count: renewalModeMap.get('auto')?.count ?? 0,
-        amount: Number((renewalModeMap.get('auto')?.amount ?? 0).toFixed(2))
+        count: renewalModes.auto.count,
+        amount: roundedCost(renewalModes.auto.amount)
       },
       {
         autoRenew: false,
-        count: renewalModeMap.get('manual')?.count ?? 0,
-        amount: Number((renewalModeMap.get('manual')?.amount ?? 0).toFixed(2))
+        count: renewalModes.manual.count,
+        amount: roundedCost(renewalModes.manual.amount)
       }
     ],
     tagSpend: Array.from(tagSpendMap.entries()).map(([name, value]) => ({
       name,
-      value: Number(value.toFixed(2))
+      value: roundedCost(value)
     })),
     currencyDistribution: Array.from(currencyDistributionMap.entries()).map(([currency, amount]) => ({
       currency,
