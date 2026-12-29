@@ -670,6 +670,7 @@ export default {
       regenerate: 'Regenerate summary',
       expandedHint: 'Generated from current stats and does not change your subscription data',
       generatingHint: 'Generating an AI summary from current stats. Please wait...',
+      interrupted: 'Summary generation was interrupted again. Please retry manually later.',
       unconfiguredHint: 'Turn on AI and AI summaries in Settings first. This page will then generate summaries automatically.',
       failedFallback: 'AI summary generation failed. Please try again later.',
       noSummary: 'No AI summary',

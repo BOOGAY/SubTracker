@@ -671,6 +671,7 @@ export default {
       regenerate: '重新生成总结',
       expandedHint: '基于当前统计自动生成，不会修改订阅数据',
       generatingHint: '正在基于当前统计生成 AI 总结，请稍候…',
+      interrupted: 'AI 总结生成再次中断，请稍后手动重试。',
       unconfiguredHint: '请先前往系统设置启用 AI 能力与 AI 总结，之后统计页面会自动生成总结。',
       failedFallback: 'AI 总结生成失败，请稍后重试。',
       noSummary: '暂无 AI 总结',

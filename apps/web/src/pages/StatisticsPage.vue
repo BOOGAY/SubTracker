@@ -146,14 +146,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useWindowSize } from '@vueuse/core'
-import { useQueryClient } from '@tanstack/vue-query'
 import { NAlert, NButton, NCard, NCollapseTransition, NEmpty, NGrid, NGridItem, NSpace, NSpin, useThemeVars } from 'naive-ui'
 import { BarChartOutline } from '@vicons/ionicons5'
-import { t, useAppLocale } from '@/locales'
-import { api } from '@/composables/api'
-import { DASHBOARD_AI_SUMMARY_QUERY_KEY, useDashboardAiSummaryQuery } from '@/composables/dashboard-ai-summary-query'
+import { t } from '@/locales'
+import { useDashboardSummary } from '@/composables/dashboard-ai-summary-query'
 import { useSettingsQuery } from '@/composables/settings-query'
 import { useStatisticsOverviewQuery } from '@/composables/statistics-overview-query'
 import ChartView from '@/components/ChartView.vue'
@@ -165,14 +163,10 @@ import { renderMarkdownToHtml } from '@/utils/simple-markdown'
 import { formatDateInTimezone } from '@/utils/timezone'
 import { formatDateTimeInTimezone } from '@/utils/timezone'
 import { buildTopSubscriptionsOption } from '@/utils/statistics-top-subscriptions'
-import { useLocalizedMessage } from '@/utils/localized-message'
 
 const { width } = useWindowSize()
 const barChartOutline = BarChartOutline
 const themeVars = useThemeVars()
-const queryClient = useQueryClient()
-const message = useLocalizedMessage()
-const { locale } = useAppLocale()
 
 const { data: overview, isError, isFetching, refetch } = useStatisticsOverviewQuery()
 
@@ -181,16 +175,10 @@ const showAiSummaryCard = computed(() => Boolean(
   settings.value?.aiConfig.enabled && settings.value.aiConfig.dashboardSummaryEnabled &&
   overview.value && !isError.value && !overview.value.missingCurrencies?.length && !overview.value.rateIsStale
 ))
-const dashboardAiSummaryQuery = useDashboardAiSummaryQuery(showAiSummaryCard)
-const dashboardAiSummary = computed(() => dashboardAiSummaryQuery.data.value)
-const generatingSummary = ref(false)
-const autoGenerateAttempted = ref(false)
-let retriedConflict = false
+const {
+  dashboardAiSummaryQuery, dashboardAiSummary, generatingSummary, canGenerate, regenerateSummary
+} = useDashboardSummary(showAiSummaryCard, isFetching)
 const summaryExpanded = ref(false)
-
-const canGenerate = computed(() => Boolean(showAiSummaryCard.value && !generatingSummary.value &&
-  !isFetching.value && !dashboardAiSummaryQuery.isFetching.value && !dashboardAiSummaryQuery.isError.value &&
-  dashboardAiSummary.value?.canGenerate && dashboardAiSummary.value.status !== 'generating'))
 const baseCurrency = computed(() => overview.value?.baseCurrency ?? settings.value?.baseCurrency ?? 'CNY')
 const gridCols = computed(() => (width.value < 1100 ? 1 : 2))
 const summaryLoadingVisible = computed(
@@ -446,50 +434,9 @@ function formatMoney(amount: number | null, currency: string) {
   return amount === null ? '—' : `${currency} ${amount.toFixed(2)}`
 }
 
-async function regenerateSummary() {
-  if (!canGenerate.value) return
-  const requestedLocale = locale.value
-  autoGenerateAttempted.value = true
-  generatingSummary.value = true
-  try {
-    const result = await api.generateDashboardAiSummary()
-    await queryClient.invalidateQueries({ queryKey: DASHBOARD_AI_SUMMARY_QUERY_KEY })
-    if (requestedLocale !== locale.value || !showAiSummaryCard.value) return
-    if (result.status === 'generating' || result.status === 'idle') {
-      // Another tab won the race or the model changed. Allow one follow-up
-      // if the next complete snapshot still needs a summary in this locale.
-      if (!retriedConflict) {
-        retriedConflict = true
-        autoGenerateAttempted.value = false
-      }
-      return
-    }
-    if (result.status === 'success') message.success(t('statistics.ai.updated'))
-    else message.error(result.errorMessage || t('statistics.ai.failed'))
-  } catch (error) {
-    message.error(error instanceof Error ? error.message : t('statistics.ai.failed'))
-  } finally {
-    generatingSummary.value = false
-  }
-}
-
 function summaryGeneratedAtText(value: string) {
   return formatDateTimeInTimezone(value, settings.value?.timezone)
 }
-
-watch(
-  [canGenerate, dashboardAiSummary, locale],
-  async ([allowed, summary]) => {
-    if (!allowed || autoGenerateAttempted.value || !summary?.needsGeneration) return
-    await regenerateSummary()
-  },
-  { immediate: true }
-)
-
-watch(locale, () => {
-  autoGenerateAttempted.value = false
-  retriedConflict = false
-})
 </script>
 
 <style scoped>
