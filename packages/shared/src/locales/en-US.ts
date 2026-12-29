@@ -1507,7 +1507,7 @@ Hard requirements:
         noPaymentRecords: 'This backup does not include payment records.',
         excludedSecretsAndHistory: 'Login credentials, session secrets, webhook history, and exchange-rate data will not be restored.',
         appendModeDedup:
-          'In append mode, subscriptions and payment records are skipped idempotently by their backup CUIDs, and tags with the same name are reused.'
+          'Append skips existing subscription and payment IDs and reuses tags by name. An imported tag gets a new ID if its original ID belongs to a differently named tag.'
       },
       wallosZipMissingDatabase: 'The ZIP package does not contain db/wallos.db',
       wallosMissingTables: 'Missing required Wallos tables: {tables}',

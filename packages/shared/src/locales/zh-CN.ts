@@ -1504,7 +1504,7 @@ export default {
         noLocalLogos: '该备份不包含本地 Logo 文件',
         noPaymentRecords: '该备份不包含支付记录',
         excludedSecretsAndHistory: '不会恢复登录凭据、会话密钥、Webhook 历史和汇率数据',
-        appendModeDedup: '追加导入时，订阅与支付记录按备份中的唯一标识（CUID）幂等跳过；同名标签会复用现有标签'
+        appendModeDedup: '追加导入会跳过 ID 已存在的订阅和支付记录。同名标签沿用本地标签。不同名的标签若 ID 冲突，会为导入标签分配新 ID。'
       },
       wallosZipMissingDatabase: 'ZIP 中未找到 db/wallos.db',
       wallosMissingTables: '缺少 Wallos 关键表：{tables}',

@@ -129,7 +129,7 @@ describe('subtracker backup service', () => {
     mocks.prismaMock.tag.findMany.mockReset()
     mocks.prismaMock.subscription.findMany.mockReset()
     mocks.prismaMock.paymentRecord.findMany.mockReset()
-    mocks.prismaMock.tag.create.mockReset()
+    mocks.prismaMock.tag.create.mockReset().mockImplementation(({ data }) => data)
     mocks.prismaMock.subscription.create.mockReset()
     mocks.prismaMock.paymentRecord.create.mockReset()
     mocks.prismaMock.paymentRecord.createMany.mockReset()

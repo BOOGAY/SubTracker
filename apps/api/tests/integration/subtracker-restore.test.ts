@@ -180,6 +180,57 @@ describe('business backup recovery against isolated SQLite and logo storage', ()
     await backup.commitSubtrackerBackup({ importToken, mode: 'append', restoreSettings: true })
     expect((await db.setting.findUniqueOrThrow({ where: { key: 'tagBudgets' } })).valueJson).toEqual({ [old.id]: 25 })
     expect((await db.subscription.findUniqueOrThrow({ where: { id: 'new' } })).currency).toBe('USDT')
+    expect(await db.subscriptionTag.findMany({ where: { subscriptionId: 'new' } })).toMatchObject([{ tagId: old.id }])
+  })
+
+  it('remaps a renamed tag without moving the original subscription or duplicating rows on retry', async () => {
+    const manifest = archive()
+    const old = await db.tag.findFirstOrThrow()
+    manifest.data.tags[0].id = old.id
+    manifest.data.subscriptions[0].tagIds = [old.id]
+    manifest.data.settings.tagBudgets = { [old.id]: 25 }
+    const { importToken } = await inspect(manifest)
+    const result = await backup.commitSubtrackerBackup({ importToken, mode: 'append', restoreSettings: true })
+    expect(result).toMatchObject({ importedTags: 1, reusedTags: 0, importedSubscriptions: 1 })
+    const imported = await db.tag.findUniqueOrThrow({ where: { name: 'Imported' } })
+    expect(imported.id).not.toBe(old.id)
+    expect(await db.tag.findUnique({ where: { id: old.id } })).toEqual(old)
+    expect(await db.subscriptionTag.findMany({ where: { subscriptionId: 'old' } })).toMatchObject([{ tagId: old.id }])
+    expect(await db.subscriptionTag.findMany({ where: { subscriptionId: 'new' } })).toMatchObject([{ tagId: imported.id }])
+    expect((await db.setting.findUniqueOrThrow({ where: { key: 'tagBudgets' } })).valueJson).toEqual({ [imported.id]: 25 })
+    const after = await snapshot()
+    expect(await restore('append', manifest)).toMatchObject({ importedTags: 0, reusedTags: 1, skippedSubscriptions: 1 })
+    expect(await snapshot()).toEqual(after)
+    const repeat = await inspect(manifest)
+    const settingsRetry = await backup.commitSubtrackerBackup({
+      importToken: repeat.importToken, mode: 'append', restoreSettings: true
+    })
+    expect(settingsRetry).toMatchObject({ importedTags: 0, reusedTags: 1, skippedSubscriptions: 1, skippedPaymentRecords: 1 })
+    expect((await db.setting.findUniqueOrThrow({ where: { key: 'tagBudgets' } })).valueJson).toEqual({ [imported.id]: 25 })
+    expect((await snapshot()).rows).toEqual(after.rows)
+    expect(await db.tag.count()).toBe(2)
+    await restore('replace', manifest)
+    expect(await db.tag.findMany()).toMatchObject([{ id: old.id, name: 'Imported' }])
+    expect(await db.subscriptionTag.findMany()).toMatchObject([{ subscriptionId: 'new', tagId: old.id }])
+    expect((await db.setting.findUniqueOrThrow({ where: { key: 'tagBudgets' } })).valueJson).toEqual({ [old.id]: 25 })
+  })
+
+  it('resolves name and ID collisions independently, including changes after preview', async () => {
+    const manifest = archive()
+    const old = await db.tag.findFirstOrThrow()
+    manifest.data.tags.push({ ...manifest.data.tags[0], id: 'incoming', name: old.name })
+    manifest.data.subscriptions[0].tagIds.push('incoming')
+    manifest.data.settings.tagBudgets = { tag: 25, incoming: 40 }
+    const { importToken } = await inspect(manifest)
+    await db.tag.create({ data: { id: 'tag', name: 'Created after preview' } })
+    const result = await backup.commitSubtrackerBackup({ importToken, mode: 'append', restoreSettings: true })
+    expect(result).toMatchObject({ importedTags: 1, reusedTags: 1 })
+    const imported = await db.tag.findUniqueOrThrow({ where: { name: 'Imported' } })
+    const links = await db.subscriptionTag.findMany({ where: { subscriptionId: 'new' } })
+    expect(links.map(item => item.tagId).sort()).toEqual([old.id, imported.id].sort())
+    expect(links.map(item => item.tagId)).not.toContain('tag')
+    expect((await db.setting.findUniqueOrThrow({ where: { key: 'tagBudgets' } })).valueJson)
+      .toEqual({ [imported.id]: 25, [old.id]: 40 })
   })
 
   it('keeps staged files out of the unused library and refuses deletion until release', async () => {

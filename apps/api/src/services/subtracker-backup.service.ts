@@ -522,40 +522,42 @@ async function clearBusinessData(tx: Prisma.TransactionClient) {
 }
 
 async function buildTagRestoreMap(tx: Prisma.TransactionClient, manifest: BackupManifest) {
-  const existingByName = new Map<string, BackupTagRow>(
-    (
-      await tx.tag.findMany({
-        where: {
-          name: {
-            in: manifest.data.tags.map((tag) => tag.name)
-          }
-        }
-      })
-    ).map((tag: BackupTagRow) => [tag.name, tag] as const)
-  )
+  const existingTags = await tx.tag.findMany({
+    where: {
+      OR: [
+        { name: { in: manifest.data.tags.map(tag => tag.name) } },
+        { id: { in: manifest.data.tags.map(tag => tag.id) } }
+      ]
+    },
+    select: { id: true, name: true }
+  })
+  const existingByName = new Map(existingTags.map(tag => [tag.name, tag.id]))
+  const occupiedIds = new Set(existingTags.map(tag => tag.id))
 
   const idMap = new Map<string, string>()
   let importedTags = 0
   let reusedTags = 0
 
   for (const tag of manifest.data.tags) {
-    const existing = existingByName.get(tag.name)
-    if (existing) {
-      idMap.set(tag.id, existing.id)
+    const existingId = existingByName.get(tag.name)
+    if (existingId !== undefined) {
+      idMap.set(tag.id, existingId)
       reusedTags += 1
       continue
     }
 
-    await tx.tag.create({
+    // A rename since export can leave the original ID in use locally.
+    // Keep the local tag intact and remap both links and budgets together.
+    const created = await tx.tag.create({
       data: {
-        id: tag.id,
+        id: occupiedIds.has(tag.id) ? undefined : tag.id,
         name: tag.name,
         color: tag.color,
         icon: tag.icon,
         sortOrder: tag.sortOrder
       }
     })
-    idMap.set(tag.id, tag.id)
+    idMap.set(tag.id, created.id)
     importedTags += 1
   }
 
