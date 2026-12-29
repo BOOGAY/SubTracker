@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
 import { getSetting, setSetting } from './settings.service'
 
-const CREDENTIALS_KEY = 'authCredentials'
+export const CREDENTIALS_KEY = 'authCredentials'
 const SESSION_SECRET_KEY = 'authSessionSecret'
 const DEFAULT_USERNAME = 'admin'
 const DEFAULT_PASSWORD = 'admin'

@@ -20,7 +20,7 @@ import {
 import { dispatchWebhookEvent } from './webhook.service'
 import { getAppTimezone, getNotificationChannelSettings, getResolvedAppLocale, getSetting, setSetting } from './settings.service'
 import { validateNotificationTargetUrl } from './notification-url.service'
-import { createAppriseTemporaryKey, hasAppriseTargets, hasEnabledAppriseTargets } from './apprise-config.service'
+import { createAppriseTemporaryKey, hasAppriseTargets, hasEnabledAppriseTargets, sameAppriseDestination } from './apprise-config.service'
 import { deleteAppriseConfig, sendAppriseWithConfig, syncAppriseConfig } from './apprise-notification.service'
 import { toIsoDate } from '../utils/date'
 import { formatDateInTimezone } from '../utils/timezone'
@@ -367,6 +367,22 @@ function isEnabled(channel: DirectChannel, settings: ChannelSettings) {
     (channel !== 'apprise' || hasEnabledAppriseTargets(settings.appriseConfig))
 }
 
+function sameDestination(channel: DirectChannel, saved: ChannelSettings, current: ChannelSettings) {
+  if (channel === 'apprise') return sameAppriseDestination(saved.appriseConfig, current.appriseConfig)
+  if (channel === 'email' && saved.emailProvider !== current.emailProvider) return false
+  const key = channel === 'email'
+    ? (saved.emailProvider === 'resend' ? 'resendConfig' : 'smtpConfig')
+    : `${channel}Config` as const
+  return isDeepStrictEqual(saved[key], current[key])
+}
+
+export function sameRecoveryDestinations(saved: ChannelSettings, current: ChannelSettings) {
+  return (Object.keys(DIRECT_SENDERS) as DirectChannel[]).every(channel => {
+    const active = isEnabled(channel, saved)
+    return active === isEnabled(channel, current) && (!active || sameDestination(channel, saved, current))
+  })
+}
+
 async function sendToSavedDestination(
   channel: DirectChannel,
   message: DirectNotificationMessage,
@@ -377,12 +393,7 @@ async function sendToSavedDestination(
   // Never redirect an older message to a newly configured recipient.
   if (channel !== 'apprise') {
     const current = await getNotificationChannelSettings()
-    const key = channel === 'email'
-      ? (settings.emailProvider === 'resend' ? 'resendConfig' : 'smtpConfig')
-      : `${channel}Config` as const
-    if (!isEnabled(channel, current) ||
-        (channel === 'email' && current.emailProvider !== settings.emailProvider) ||
-        !isDeepStrictEqual(current[key], settings[key])) {
+    if (!isEnabled(channel, current) || !sameDestination(channel, settings, current)) {
       throw new Error(getMessage(locale, 'api.errors.notifications.destinationChanged'))
     }
   }
@@ -870,9 +881,10 @@ export async function sendTestEmailNotification(context: NotificationLocaleConte
 
 export async function sendForgotPasswordVerificationCode(
   payload: ForgotPasswordNotificationPayload,
-  context: NotificationLocaleContext = {}
+  context: NotificationLocaleContext = {},
+  snapshot?: ChannelSettings
 ) {
-  const settings = await getNotificationChannelSettings()
+  const settings = snapshot ?? await getNotificationChannelSettings()
   const results: NotificationChannelResult[] = []
   const locale = await resolveNotificationLocale(context.locale)
   const buildChannelMessage = (channel: keyof typeof CHANNEL_TEMPLATE_GROUPS) =>

@@ -1,8 +1,9 @@
 import { createHash, randomInt } from 'node:crypto'
 import type { AppLocale } from '@subtracker/shared'
 import { getNotificationChannelSettings, getSetting, setSetting } from './settings.service'
-import { getStoredCredentials, resetPasswordForStoredUsername } from './auth.service'
-import { sendForgotPasswordVerificationCode } from './channel-notification.service'
+import { prisma } from '../db'
+import { CREDENTIALS_KEY, getStoredCredentials, resetPasswordForStoredUsername } from './auth.service'
+import { sameRecoveryDestinations, sendForgotPasswordVerificationCode } from './channel-notification.service'
 import { hasEnabledAppriseTargets } from './apprise-config.service'
 
 const FORGOT_PASSWORD_CHALLENGE_KEY = 'authForgotPasswordChallenge'
@@ -64,8 +65,24 @@ function buildRateLimitKey(prefix: string, remoteAddress: string) {
   return `${prefix}:${remoteAddress || 'unknown'}`
 }
 
+// Only serialize the read-modify-write of the same counter. A slow delivery
+// must not hold the counter or exempt a second request from the limit.
+const counters = new Map<string, Promise<number | null>>()
+
 async function consumeRateLimit(prefix: string, remoteAddress: string, max: number, windowMs: number) {
   const key = buildRateLimitKey(prefix, remoteAddress)
+  const previous = counters.get(key)
+  const update = () => updateCounter(key, max, windowMs)
+  const current = previous ? previous.then(update, update) : update()
+  counters.set(key, current)
+  try {
+    return await current
+  } finally {
+    if (counters.get(key) === current) counters.delete(key)
+  }
+}
+
+async function updateCounter(key: string, max: number, windowMs: number) {
   const now = Date.now()
   const existing = await getSetting<StoredRateLimitRecord | null>(key, null)
 
@@ -88,10 +105,10 @@ async function consumeRateLimit(prefix: string, remoteAddress: string, max: numb
   return null
 }
 
-export async function isForgotPasswordEnabled() {
+async function recoveryChannels() {
   const featureEnabled = await getSetting('forgotPasswordEnabled', false)
   if (!featureEnabled) {
-    return false
+    return null
   }
 
   const settings = await getNotificationChannelSettings()
@@ -104,7 +121,11 @@ export async function isForgotPasswordEnabled() {
       settings.barkNotificationsEnabled ||
       settings.notifyxNotificationsEnabled ||
       (settings.appriseNotificationsEnabled && hasEnabledAppriseTargets(settings.appriseConfig))
-  )
+  ) ? settings : null
+}
+
+export async function isForgotPasswordEnabled() {
+  return Boolean(await recoveryChannels())
 }
 
 function generateVerificationCode() {
@@ -127,12 +148,35 @@ export async function clearForgotPasswordChallenge() {
   await setSetting(FORGOT_PASSWORD_CHALLENGE_KEY, null)
 }
 
+type DeliverySnapshot = {
+  username: string
+  passwordSalt: string
+  channels: Awaited<ReturnType<typeof getNotificationChannelSettings>>
+  startedAt: number
+  sequence: number
+}
+let requestSequence = 0
+const deliveries = new Map<string, { snapshot: DeliverySnapshot; result: Promise<ForgotPasswordRequestResult> }>()
+
+function deliveryFailure(): ForgotPasswordFailure {
+  return {
+    ok: false,
+    error: {
+      status: 400,
+      code: 'forgot_password_delivery_failed',
+      message: 'api.errors.auth.forgotPasswordDeliveryFailed'
+    }
+  }
+}
+
 export async function requestForgotPasswordChallenge(
   username: string,
   remoteAddress: string,
   locale?: AppLocale
 ): Promise<ForgotPasswordRequestResult> {
-  if (!(await isForgotPasswordEnabled())) {
+  const sequence = ++requestSequence
+  const channels = await recoveryChannels()
+  if (!channels) {
     return {
       ok: false as const,
       error: {
@@ -170,6 +214,28 @@ export async function requestForgotPasswordChallenge(
     }
   }
 
+  const active = deliveries.get(credentials.username)
+  const startedAt = Date.now()
+  if (active && startedAt - active.snapshot.startedAt < REQUEST_COOLDOWN_MS &&
+      credentials.passwordSalt === active.snapshot.passwordSalt &&
+      sameRecoveryDestinations(active.snapshot.channels, channels)) return active.result
+
+  // Counter updates for different addresses may finish in reverse order.
+  if (active && active.snapshot.sequence > sequence) return deliveryFailure()
+  const snapshot = { username: credentials.username, passwordSalt: credentials.passwordSalt, channels, startedAt, sequence }
+  const result = deliverChallenge(snapshot, locale)
+  deliveries.set(credentials.username, { snapshot, result })
+  try {
+    return await result
+  } finally {
+    if (deliveries.get(credentials.username)?.snapshot === snapshot) deliveries.delete(credentials.username)
+  }
+}
+
+async function deliverChallenge(
+  credentials: DeliverySnapshot,
+  locale?: AppLocale
+): Promise<ForgotPasswordRequestResult> {
   const existingChallenge = await getStoredChallenge()
   if (existingChallenge && existingChallenge.username === credentials.username) {
     const remainingCooldownMs = existingChallenge.requestedAt + REQUEST_COOLDOWN_MS - Date.now()
@@ -186,31 +252,38 @@ export async function requestForgotPasswordChallenge(
     }
   }
 
+  if (deliveries.get(credentials.username)?.snapshot !== credentials) return deliveryFailure()
   const code = generateVerificationCode()
   const dispatchResults = await sendForgotPasswordVerificationCode({
     username: credentials.username,
     code,
     expiresInMinutes: CHALLENGE_TTL_MS / 60_000
-  }, { locale })
+  }, { locale }, credentials.channels)
 
-  if (!dispatchResults.some((item) => item.status === 'success')) {
-    return {
-      ok: false as const,
-      error: {
-        status: 400,
-        code: 'forgot_password_delivery_failed',
-        message: 'api.errors.auth.forgotPasswordDeliveryFailed'
-      } satisfies ForgotPasswordError
-    }
-  }
+  // Recheck the recipient and account in the transaction that publishes the
+  // result. No channel operation runs inside the write transaction.
+  const delivered = dispatchResults.some(item => item.status === 'success')
+  const published = delivered && await prisma.$transaction(async tx => {
+    const enabled = await getSetting('forgotPasswordEnabled', false, tx)
+    if (!enabled) return false
+    const account = await getSetting<{ username: string; passwordSalt: string } | null>(CREDENTIALS_KEY, null, tx)
+    if (!account || account.username !== credentials.username || account.passwordSalt !== credentials.passwordSalt) return false
+    const channels = await getNotificationChannelSettings(tx)
+    if (deliveries.get(credentials.username)?.snapshot !== credentials ||
+        !sameRecoveryDestinations(credentials.channels, channels)) return false
 
-  await setSetting(FORGOT_PASSWORD_CHALLENGE_KEY, {
-    username: credentials.username,
-    codeHash: hashVerificationCode(code),
-    expiresAt: Date.now() + CHALLENGE_TTL_MS,
-    attemptsRemaining: CHALLENGE_MAX_ATTEMPTS,
-    requestedAt: Date.now()
-  } satisfies StoredForgotPasswordChallenge)
+    const now = Date.now()
+    await setSetting(FORGOT_PASSWORD_CHALLENGE_KEY, {
+      username: credentials.username,
+      codeHash: hashVerificationCode(code),
+      expiresAt: now + CHALLENGE_TTL_MS,
+      attemptsRemaining: CHALLENGE_MAX_ATTEMPTS,
+      requestedAt: now
+    } satisfies StoredForgotPasswordChallenge, tx)
+    return true
+  })
+
+  if (!published) return deliveryFailure()
 
   return {
     ok: true as const,

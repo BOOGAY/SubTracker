@@ -315,10 +315,10 @@ const channelDefaults = {
   notificationTemplateConfig: DEFAULT_NOTIFICATION_TEMPLATE_CONFIG
 }
 
-export async function getNotificationChannelSettings() {
+export async function getNotificationChannelSettings(db: SettingsDb = prisma) {
   // Read one consistent snapshot without pulling in unrelated settings or
   // delivery history. Match the settings page's legacy SMTP handling.
-  const rows = await prisma.setting.findMany({
+  const rows = await db.setting.findMany({
     where: { key: { in: [...Object.keys(channelDefaults), 'emailConfig'] } },
     select: { key: true, valueJson: true }
   })
