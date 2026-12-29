@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia'
 import { api } from '@/composables/api'
 import { clearAuthSession, getStoredToken, getStoredUsername, saveAuthSession } from '@/utils/auth-storage'
+import { isPageSessionCurrent } from '@/utils/page-session'
+import { t } from '@/locales'
 
 export const useAuthStore = defineStore('auth', {
   state: () => ({
@@ -13,24 +15,30 @@ export const useAuthStore = defineStore('auth', {
   },
   actions: {
     setSession(token: string, username: string, remember = false, mustChangePassword = false) {
+      if (!isPageSessionCurrent()) return false
+      saveAuthSession(token, username, remember)
       this.token = token
       this.username = username
       this.mustChangePassword = mustChangePassword
-      saveAuthSession(token, username, remember)
+      return true
     },
     setUser(username: string, mustChangePassword = false) {
       this.username = username
       this.mustChangePassword = mustChangePassword
     },
     clearSession() {
+      if (!isPageSessionCurrent()) return false
+      clearAuthSession()
       this.token = ''
       this.username = ''
       this.mustChangePassword = false
-      clearAuthSession()
+      return true
     },
     async login(username: string, password: string, rememberMe = false, rememberDays?: number) {
       const result = await api.login(username, password, rememberMe, rememberDays)
-      this.setSession(result.token, result.user.username, rememberMe, result.user.mustChangePassword)
+      if (!this.setSession(result.token, result.user.username, rememberMe, result.user.mustChangePassword)) {
+        throw new Error(t('common.errors.sessionChanged'))
+      }
       return result
     },
     async refreshCurrentUser() {

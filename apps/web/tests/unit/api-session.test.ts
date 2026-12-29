@@ -9,6 +9,7 @@ import { api } from '@/composables/api'
 import { useSettingsQuery } from '@/composables/settings-query'
 import { useAuthStore } from '@/stores/auth'
 import { clearAuthSession, getStoredToken, saveAuthSession } from '@/utils/auth-storage'
+import { watchPageSession } from '@/utils/page-session'
 
 const adapter = vi.hoisted(() => vi.fn())
 vi.mock('axios', async importOriginal => {
@@ -157,5 +158,150 @@ describe('session changes during requests', () => {
       wrapper.unmount()
       client.clear()
     }
+  })
+})
+
+describe('session changes before a request', () => {
+  let dispose: () => void
+  const changed = vi.fn()
+  beforeEach(() => {
+    const auth = useAuthStore()
+    changed.mockClear()
+    dispose = watchPageSession(() => auth.token, changed, () => auth.clearSession())
+  })
+  afterEach(() => dispose())
+
+  it('blocks reads and every write verb before another tab can lend its session to this page', async () => {
+    useAuthStore().setSession('old', 'first', true)
+    localStorage.setItem('subtracker.auth.token', 'replacement')
+    for (const request of [
+      () => api.getSettings(),
+      () => api.createSubscription({ name: 'stale' }),
+      () => api.updateSettings({ baseCurrency: 'USD' }),
+      () => api.setAppLocale('en-US'),
+      () => api.deleteSubscription('old')
+    ]) {
+      await expect(request()).rejects.toThrow(/登录状态已变更|session changed/i)
+    }
+    expect(adapter).not.toHaveBeenCalled()
+    expect(changed).toHaveBeenCalledOnce()
+    expect(getStoredToken()).toBe('replacement')
+  })
+
+  it('does not clear a replacement login on stale logout or apply an old credential response', () => {
+    const auth = useAuthStore()
+    auth.setSession('old', 'first', true)
+    saveAuthSession('new', 'second', true)
+    expect(auth.clearSession()).toBe(false)
+    auth.setSession('late', 'old', true)
+    expect(getStoredToken()).toBe('new')
+    expect(changed).toHaveBeenCalledOnce()
+  })
+
+  it('handles storage changes, including a cleared session, without reacting to unrelated storage events', async () => {
+    useAuthStore().setSession('live', 'first', true)
+    window.dispatchEvent(new StorageEvent('storage', { key: 'theme' }))
+    expect(changed).not.toHaveBeenCalled()
+    localStorage.clear()
+    window.dispatchEvent(new StorageEvent('storage', { key: null }))
+    expect(changed).toHaveBeenCalledOnce()
+    await expect(api.getSubscriptions()).rejects.toThrow(/登录状态已变更|session changed/i)
+    expect(adapter).not.toHaveBeenCalled()
+  })
+
+  it('allows login, same-tab rotation and logout without stale session alerts', async () => {
+    const auth = useAuthStore()
+    auth.setSession('first', 'owner', true)
+    auth.setSession('renewed', 'owner', true)
+    adapter.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({ config, data: { data: [] } }))
+    expect(await api.getTags()).toEqual([])
+    expect(adapter.mock.calls[0][0].headers.Authorization).toBe('Bearer renewed')
+    expect(auth.clearSession()).toBe(true)
+    window.dispatchEvent(new Event('pageshow'))
+    expect(changed).not.toHaveBeenCalled()
+    expect(getStoredToken()).toBeNull()
+  })
+
+  it('does not deliver an anonymous login response if another tab has already signed in', async () => {
+    const gate = deferred()
+    adapter.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => {
+      await gate.waiting
+      return { config, data: { data: { token: 'old', user: { username: 'first' } } } }
+    })
+    const pending = useAuthStore().login('first', 'fixture')
+    saveAuthSession('replacement', 'second', true)
+    gate.resolve()
+    await expect(pending).rejects.toThrow(/登录状态已变更|session changed/i)
+    expect(getStoredToken()).toBe('replacement')
+  })
+
+  it('ignores a late anonymous login after a successful password reset on the same page', async () => {
+    const gate = deferred()
+    adapter.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => {
+      await gate.waiting
+      return { config, data: { data: { token: 'early', user: { username: 'owner' } } } }
+    })
+    const auth = useAuthStore()
+    const pending = auth.login('owner', 'fixture')
+    auth.setSession('reset', 'owner')
+    gate.resolve()
+    await expect(pending).rejects.toThrow(/登录状态已变更|session changed/i)
+    expect(getStoredToken()).toBe('reset')
+    expect(changed).not.toHaveBeenCalled()
+  })
+
+  it('prevents a page-only fallback from removing a new remembered session once storage recovers', () => {
+    const auth = useAuthStore()
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked') })
+    try {
+      auth.setSession('temporary', 'first')
+      expect(getStoredToken()).toBe('temporary')
+    } finally {
+      write.mockRestore()
+    }
+    localStorage.setItem('subtracker.auth.token', 'remembered')
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(auth.clearSession()).toBe(false)
+    expect(localStorage.getItem('subtracker.auth.token')).toBe('remembered')
+    expect(changed).toHaveBeenCalledOnce()
+  })
+
+  it('retires a displaced tab login so it cannot return after a shared logout', () => {
+    useAuthStore().setSession('tab', 'first')
+    expect(sessionStorage.getItem('subtracker.auth.token')).toBe('tab')
+    localStorage.setItem('subtracker.auth.token', 'remembered')
+    window.dispatchEvent(new Event('pageshow'))
+    expect(changed).toHaveBeenCalledOnce()
+    expect(getStoredToken()).toBe('remembered')
+    localStorage.removeItem('subtracker.auth.token')
+    expect(getStoredToken()).toBeNull()
+    expect(sessionStorage.getItem('subtracker.auth.username')).toBeNull()
+  })
+
+  it('keeps the login page usable after a current 401', async () => {
+    const auth = useAuthStore()
+    auth.setSession('expired', 'owner')
+    rejectAfter(Promise.resolve())
+    await expect(api.getCurrentUser()).rejects.toThrow('Rejected')
+    window.dispatchEvent(new Event('pageshow'))
+    expect(auth.isAuthenticated).toBe(false)
+    expect(changed).not.toHaveBeenCalled()
+    expect(auth.setSession('again', 'owner')).toBe(true)
+  })
+
+  it('rejects a delayed password reset after a login and logout, even with no token on both sides', async () => {
+    const gate = deferred()
+    adapter.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => {
+      await gate.waiting
+      return { config, data: { data: { token: 'earlier', user: { username: 'owner' } } } }
+    })
+    const auth = useAuthStore()
+    const pending = api.resetForgotPassword({ username: 'owner', code: '123456', newPassword: 'fixture' })
+    auth.setSession('later', 'owner')
+    auth.clearSession()
+    gate.resolve()
+    await expect(pending).rejects.toThrow(/登录状态已变更|session changed/i)
+    expect(getStoredToken()).toBeNull()
+    expect(changed).not.toHaveBeenCalled()
   })
 })

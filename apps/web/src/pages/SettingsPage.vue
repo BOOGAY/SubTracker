@@ -1702,7 +1702,7 @@ async function submitCredentialsChange() {
   savingCredentials.value = true
   try {
     const result = await api.changeCredentials(credentialsForm)
-    authStore.setSession(result.token, result.user.username, isRememberedSession(), result.user.mustChangePassword)
+    if (!authStore.setSession(result.token, result.user.username, isRememberedSession(), result.user.mustChangePassword)) return
     credentialsForm.oldPassword = ''
     credentialsForm.newPassword = ''
     credentialsForm.oldUsername = result.user.username

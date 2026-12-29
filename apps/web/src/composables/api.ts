@@ -39,7 +39,8 @@ import type {
   WallosImportCommitResult,
   WallosImportInspectResult
 } from '@/types/api'
-import { clearAuthSession, getStoredToken } from '@/utils/auth-storage'
+import { getSessionRevision, getStoredToken } from '@/utils/auth-storage'
+import { expirePageSession, isPageSessionCurrent } from '@/utils/page-session'
 import { getApiBaseUrl } from '@/utils/api-base'
 import { getAppLocale } from '@/locales'
 import { getMessage, type BatchRenewSubscriptionsInput, type RenewSubscriptionInput } from '@subtracker/shared'
@@ -53,19 +54,23 @@ const LOGO_REQUEST_TIMEOUT_MS = 60000
 
 client.interceptors.request.use((request) => {
   const token = getStoredToken()
+  if (!isPageSessionCurrent(token)) {
+    throw new Error(getMessage(getAppLocale(), 'common.errors.sessionChanged'))
+  }
   if (token) {
     request.headers.Authorization = `Bearer ${token}`
   }
   request.headers['X-SubTracker-Locale'] = getAppLocale()
   return request
-}, undefined, { synchronous: true })
+}, (error) => { throw error }, { synchronous: true })
 
 client.interceptors.response.use(
   (response) => {
     // In particular, a pending password change must never sign the user
     // back in after logout, or populate the next session's settings cache.
     const sent = response.config.headers.Authorization
-    if (sent && sent !== `Bearer ${getStoredToken()}`) {
+    const current = getStoredToken()
+    if (!isPageSessionCurrent(current) || (sent && sent !== `Bearer ${current}`)) {
       throw new Error(getMessage(getAppLocale(), 'common.errors.sessionChanged'))
     }
     return response
@@ -76,10 +81,10 @@ client.interceptors.response.use(
     // A rejected current password is also a 401, but the session is still valid.
     const current = getStoredToken()
     if (error?.response?.status === 401 && errorPayload?.code !== 'invalid_credentials' &&
-        current && error.config?.headers?.Authorization === `Bearer ${current}`) {
-      clearAuthSession()
+        current && isPageSessionCurrent(current) && error.config?.headers?.Authorization === `Bearer ${current}`) {
+      expirePageSession()
       if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
-        window.location.href = `/login?redirect=${encodeURIComponent(window.location.pathname)}`
+        window.location.replace(`/login?redirect=${encodeURIComponent(window.location.pathname)}`)
       }
     }
 
@@ -114,14 +119,20 @@ function stableSerialize(value: unknown): string {
 }
 
 function withMutationSingleFlight<T>(method: string, url: string, payload: unknown, request: () => Promise<T>) {
-  const key = `${method}:${url}:${stableSerialize(payload)}`
+  const revision = getSessionRevision()
+  const key = `${revision}:${method}:${url}:${stableSerialize(payload)}`
   const session = getStoredToken()
   const existing = inflightMutationRequests.get(key)
   if (existing && existing.session === session) {
     return existing.promise as Promise<T>
   }
 
-  const inflight = request().finally(() => {
+  const inflight = request().then(result => {
+    if (getSessionRevision() !== revision || getStoredToken() !== session) {
+      throw new Error(getMessage(getAppLocale(), 'common.errors.sessionChanged'))
+    }
+    return result
+  }).finally(() => {
     if (inflightMutationRequests.get(key)?.promise === inflight) inflightMutationRequests.delete(key)
   })
 

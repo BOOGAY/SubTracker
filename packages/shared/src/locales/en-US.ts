@@ -2,6 +2,7 @@ export default {
   common: {
     actions: {
       save: 'Save',
+      reload: 'Reload',
       refresh: 'Refresh',
       update: 'Update',
       test: 'Test',
@@ -87,7 +88,8 @@ export default {
     },
     errors: {
       requestFailed: 'Request failed',
-      sessionChanged: 'Your session changed. The previous response was ignored.'
+      sessionChanged: 'Your session changed',
+      sessionReload: 'Reload this page to use your current session. Unsaved changes will be discarded.'
     },
     placeholders: {
       noFileSelected: 'No file selected'

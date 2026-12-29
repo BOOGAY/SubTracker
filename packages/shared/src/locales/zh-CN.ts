@@ -2,6 +2,7 @@ export default {
   common: {
     actions: {
       save: '保存',
+      reload: '重新加载',
       refresh: '刷新',
       update: '修改',
       test: '测试',
@@ -87,7 +88,8 @@ export default {
     },
     errors: {
       requestFailed: '请求失败',
-      sessionChanged: '登录状态已变更，已忽略之前的响应。'
+      sessionChanged: '登录状态已变更',
+      sessionReload: '请重新加载页面以使用当前登录状态。之前未保存的修改不会提交。'
     },
     placeholders: {
       noFileSelected: '未选择文件'

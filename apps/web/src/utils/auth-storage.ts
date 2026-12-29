@@ -5,9 +5,16 @@ const USERNAME_KEY = 'subtracker.auth.username'
 
 type Session = { token: string; username: string | null; remembered: boolean }
 
-// undefined reads browser storage. null keeps a failed removal from reviving
-// an old login on this page. A memory-only login never survives a refresh.
-let pageSession: Session | null | undefined
+// A blocked write or removal can leave an older remembered login on disk.
+// Hide only that login. A later sign-in from a different tab must be visible.
+let pageSession: { session: Session | null; ignoredToken: string | null } | undefined
+let revision = 0
+
+// Anonymous requests can span a complete sign-in / sign-out cycle. Comparing
+// just their initial and final tokens would treat both as the same session.
+export function getSessionRevision() {
+  return revision
+}
 
 function readSession(area: StorageArea): Session | null {
   return withStorage(area, storage => {
@@ -17,8 +24,12 @@ function readSession(area: StorageArea): Session | null {
 }
 
 function currentSession() {
-  if (pageSession !== undefined) return pageSession
-  return readSession('localStorage') ?? readSession('sessionStorage')
+  const remembered = readSession('localStorage')
+  if (pageSession) {
+    if (!remembered || remembered.token === pageSession.ignoredToken) return pageSession.session
+    pageSession = undefined
+  }
+  return remembered ?? readSession('sessionStorage')
 }
 
 export function getStoredToken() {
@@ -34,7 +45,11 @@ export function isRememberedSession() {
 }
 
 export function isPageOnlySession() {
-  return Boolean(pageSession)
+  return Boolean(pageSession?.session)
+}
+
+export function retireDisplacedTabLogin() {
+  if (isRememberedSession() && readSession('sessionStorage')) removeSession('sessionStorage')
 }
 
 function removeSession(area: StorageArea) {
@@ -55,6 +70,7 @@ function writeSession(area: StorageArea, token: string, username: string) {
 
 export function saveAuthSession(token: string, username: string, remember = false) {
   if (typeof window === 'undefined') return
+  revision++
   if (remember && writeSession('localStorage', token, username)) {
     removeSession('sessionStorage')
     pageSession = undefined
@@ -64,14 +80,18 @@ export function saveAuthSession(token: string, username: string, remember = fals
   const removed = removeSession('localStorage')
   const saved = writeSession('sessionStorage', token, username)
   if (!saved) removeSession('sessionStorage')
-  pageSession = saved && (removed || !readSession('localStorage'))
+  const ignoredToken = removed ? null : readSession('localStorage')?.token ?? null
+  pageSession = saved && !ignoredToken
     ? undefined
-    : { token, username, remembered: false }
+    : { session: { token, username, remembered: false }, ignoredToken }
 }
 
 export function clearAuthSession() {
   if (typeof window === 'undefined') return
+  revision++
   const localCleared = removeSession('localStorage')
   const tabCleared = removeSession('sessionStorage')
-  pageSession = localCleared && tabCleared ? undefined : null
+  pageSession = localCleared && tabCleared
+    ? undefined
+    : { session: null, ignoredToken: readSession('localStorage')?.token ?? null }
 }

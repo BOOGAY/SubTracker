@@ -352,7 +352,7 @@ async function handleLocaleChange(value: string) {
 }
 
 async function logout() {
-  authStore.clearSession()
+  if (!authStore.clearSession()) return
   defaultPasswordForm.newPassword = ''
   defaultPasswordForm.confirmPassword = ''
   mobileMenuVisible.value = false
@@ -385,12 +385,12 @@ async function submitDefaultPasswordChange() {
   changingDefaultPassword.value = true
   try {
     const result = await api.changeDefaultPassword(newPassword)
-    authStore.setSession(
+    if (!authStore.setSession(
       result.token,
       result.user.username,
       isRememberedSession(),
       result.user.mustChangePassword
-    )
+    )) return
     defaultPasswordForm.newPassword = ''
     defaultPasswordForm.confirmPassword = ''
     message.success(t('auth.success.defaultPasswordChanged'))

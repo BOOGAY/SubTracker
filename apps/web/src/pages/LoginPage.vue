@@ -37,7 +37,7 @@
             {{ forgotPasswordVisible ? t('login.collapseForgotPassword') : t('login.forgotPassword') }}
           </n-button>
         </div>
-        <n-button type="primary" block attr-type="submit" :loading="submitting" @click="submit">{{ t('app.auth.login') }}</n-button>
+        <n-button type="primary" block attr-type="submit" :loading="submitting" :disabled="resettingPassword" @click="submit">{{ t('app.auth.login') }}</n-button>
       </n-form>
 
       <n-collapse-transition :show="forgotPasswordVisible">
@@ -66,7 +66,7 @@
                 :placeholder="t('login.confirmNewPasswordPlaceholder')"
               />
             </n-form-item>
-            <n-button block type="primary" ghost :loading="resettingPassword" @click="resetForgotPassword">
+            <n-button block type="primary" ghost :loading="resettingPassword" :disabled="submitting" @click="resetForgotPassword">
               {{ t('login.verifyAndResetPassword') }}
             </n-button>
           </n-form>
@@ -124,7 +124,7 @@ onMounted(async () => {
 })
 
 async function submit() {
-  if (submitting.value) return
+  if (submitting.value || resettingPassword.value) return
 
   const validationMessage = validateLoginForm(form.username, form.password)
   if (validationMessage) {
@@ -178,7 +178,7 @@ async function sendForgotPasswordCode() {
 }
 
 async function resetForgotPassword() {
-  if (resettingPassword.value) return
+  if (resettingPassword.value || submitting.value) return
   if (!forgotPasswordForm.username.trim()) {
     message.error(t('auth.validation.usernameRequired'))
     return
@@ -209,7 +209,7 @@ async function resetForgotPassword() {
       code: forgotPasswordForm.code.trim(),
       newPassword
     })
-    authStore.setSession(result.token, result.user.username, false, result.user.mustChangePassword)
+    if (!authStore.setSession(result.token, result.user.username, false, result.user.mustChangePassword)) return
     message.success(t('auth.success.passwordResetAndLoggedIn'))
     const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/dashboard'
     await router.replace(redirect)
