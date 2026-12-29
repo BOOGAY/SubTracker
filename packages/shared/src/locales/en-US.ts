@@ -909,6 +909,7 @@ export default {
         upload: 'Click to upload',
         placeholder: 'Logo',
         panelTitle: 'Choose a logo',
+        cancelSelection: 'Cancel logo change',
         webTab: 'Web results ({count})',
         libraryTab: 'Saved logos ({count})',
         searching: 'Searching for logos...',

@@ -41,7 +41,7 @@
           <div v-if="showLogoPanel" class="logo-panel">
             <div class="logo-panel__header">
               <span>{{ t('subscriptions.form.logo.panelTitle') }}</span>
-              <button type="button" class="logo-panel__close" @click="showLogoPanel = false">
+              <button type="button" class="logo-panel__close" @click="closeLogoPanel">
                 <n-icon :component="CloseOutline" />
               </button>
             </div>
@@ -59,7 +59,7 @@
                     :key="`${item.source}-${item.logoUrl}`"
                     type="button"
                     class="logo-panel__item"
-                    @click="applyRemoteLogoCandidate(item)"
+                    @click="applyLogo(item)"
                   >
                     <img :src="item.logoUrl" :alt="item.label" class="logo-panel__item-image" />
                     <span class="logo-panel__item-label">{{ item.label }}</span>
@@ -394,9 +394,10 @@
           >
             {{ subscriptionReminderPreviewVisible ? t('subscriptions.form.actions.collapseReminderPreview') : t('subscriptions.form.actions.previewReminderRules') }}
           </n-button>
+          <n-button v-if="applyingLogo" @click="cancelLogoSelection">{{ t('subscriptions.form.logo.cancelSelection') }}</n-button>
           <n-button :disabled="saving" @click="handleReset">{{ t('common.actions.reset') }}</n-button>
           <n-button :disabled="saving" @click="close">{{ t('common.actions.cancel') }}</n-button>
-          <n-button type="primary" :loading="saving" :disabled="saving" @click="submit">{{ t('common.actions.save') }}</n-button>
+          <n-button type="primary" :loading="saving || applyingLogo" :disabled="saving || applyingLogo" @click="submit">{{ t('common.actions.save') }}</n-button>
         </n-space>
       </div>
     </n-form>
@@ -407,7 +408,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, reactive, ref, watch } from 'vue'
 import { NOTIFICATION_PLAN_LIMITS as limits } from '@subtracker/shared'
 import { useWindowSize } from '@vueuse/core'
 import {
@@ -491,6 +492,14 @@ const logoCandidates = ref<LogoSearchResult[]>([])
 const localLogoLibrary = ref<LogoSearchResult[]>([])
 const localLogoSearchQuery = ref('')
 const logoFileInputRef = ref<HTMLInputElement | null>(null)
+const applyingLogo = ref(false)
+// A panel can close while its selected image is still being imported.
+// The panel, selection and library therefore have independent lifetimes.
+let draftVersion = 0
+let panelVersion = 0
+let selectionVersion = 0
+let libraryVersion = 0
+onScopeDispose(resetLogoPanel)
 const formErrors = reactive<SubscriptionFormErrors>({})
 const dateFieldMode = ref<'default' | 'model' | 'manual'>('default')
 
@@ -597,13 +606,8 @@ watch(
   () => props.show,
   (value) => {
     if (!value) {
-      showLogoPanel.value = false
-      searchingLogoCandidates.value = false
-      localLogoLibrary.value = []
-      localLogoSearchQuery.value = ''
-      if (!props.model) {
-        resetForm()
-      }
+      if (props.model) resetLogoPanel()
+      else resetForm()
       return
     }
 
@@ -672,9 +676,7 @@ function resetForm() {
   form.logoUrl = ''
   form.logoSource = ''
   form.notificationPlans = []
-  logoCandidates.value = []
-  localLogoSearchQuery.value = ''
-  showLogoPanel.value = false
+  resetLogoPanel()
   clearFormErrors()
 }
 
@@ -699,9 +701,7 @@ function hydrateFromModel(model: Subscription) {
   const plans = model.notificationPlans ?? []
   expectedNotificationPlans = snapshotPlans(plans)
   form.notificationPlans = plans.map((plan, index) => editPlan(plan, index, settings.value?.timezone))
-  logoCandidates.value = []
-  localLogoSearchQuery.value = ''
-  showLogoPanel.value = false
+  resetLogoPanel()
   clearFormErrors()
 }
 
@@ -739,10 +739,36 @@ function handleReset() {
   message.success(t('subscriptions.messages.resetForm'))
 }
 
+function resetLogoPanel() {
+  draftVersion++
+  libraryVersion++
+  loadingLocalLogoLibrary.value = false
+  localLogoLibrary.value = []
+  localLogoSearchQuery.value = ''
+  cancelLogoSelection()
+  closeLogoPanel()
+}
+
+function closeLogoPanel() {
+  panelVersion++
+  showLogoPanel.value = false
+  searchingLogoCandidates.value = false
+  logoCandidates.value = []
+}
+
+function cancelLogoSelection() {
+  selectionVersion++
+  applyingLogo.value = false
+}
+
 async function openLogoPanel() {
+  const panel = ++panelVersion
+  searchingLogoCandidates.value = false
   showLogoPanel.value = true
+  logoCandidates.value = []
   localLogoSearchQuery.value = ''
   await loadLocalLogoLibrary()
+  if (panel !== panelVersion) return
 
   if (!form.name.trim() && !form.websiteUrl.trim()) {
     logoPanelTab.value = LOGO_TAB_LIBRARY
@@ -751,45 +777,36 @@ async function openLogoPanel() {
   }
 
   logoPanelTab.value = LOGO_TAB_WEB
-  await searchLogos()
-}
-
-async function searchLogos() {
-  if (!form.name.trim() && !form.websiteUrl.trim()) {
-    logoCandidates.value = []
-    return
-  }
-
   searchingLogoCandidates.value = true
   try {
-    logoCandidates.value = await api.searchSubscriptionLogos({
+    const candidates = await api.searchSubscriptionLogos({
       name: form.name.trim() || 'subscription',
       websiteUrl: form.websiteUrl.trim() || undefined,
       tagName: props.tags.find((item) => item.id === form.tagIds[0])?.name
     })
-
-    if (!logoCandidates.value.length) {
-      message.warning(t('subscriptions.messages.logoSearchEmpty'))
-    }
+    if (panel !== panelVersion) return
+    logoCandidates.value = candidates
+    if (!candidates.length) message.warning(t('subscriptions.messages.logoSearchEmpty'))
   } catch (error) {
-    logoCandidates.value = []
+    if (panel !== panelVersion) return
     message.error(error instanceof Error ? error.message : t('subscriptions.messages.logoSearchFailed'))
   } finally {
-    searchingLogoCandidates.value = false
+    if (panel === panelVersion) searchingLogoCandidates.value = false
   }
 }
 
-async function loadLocalLogoLibrary(force = false) {
-  if (loadingLocalLogoLibrary.value) return
-  if (localLogoLibrary.value.length > 0 && !force) return
-
+async function loadLocalLogoLibrary() {
+  if (loadingLocalLogoLibrary.value || localLogoLibrary.value.length > 0) return
+  const version = ++libraryVersion
   loadingLocalLogoLibrary.value = true
   try {
-    localLogoLibrary.value = await api.getSubscriptionLogoLibrary()
+    const library = await api.getSubscriptionLogoLibrary()
+    if (version === libraryVersion) localLogoLibrary.value = library
   } catch (error) {
+    if (version !== libraryVersion || !showLogoPanel.value) return
     message.error(error instanceof Error ? error.message : t('subscriptions.messages.localLogoLoadFailed'))
   } finally {
-    loadingLocalLogoLibrary.value = false
+    if (version === libraryVersion) loadingLocalLogoLibrary.value = false
   }
 }
 
@@ -797,39 +814,58 @@ function pickLogoFile() {
   logoFileInputRef.value?.click()
 }
 
-async function applyRemoteLogoCandidate(item: LogoSearchResult) {
+async function applyLogo(choice: File | LogoSearchResult) {
+  const version = ++selectionVersion
+  const panel = panelVersion
+  const name = form.name
+  const website = form.websiteUrl
+  const upload = choice instanceof File
+  applyingLogo.value = true
   try {
-    const imported = await api.importSubscriptionLogo({
-      logoUrl: item.logoUrl,
-      source: item.source
-    })
-
-    form.logoUrl = imported.logoUrl
-    form.logoSource = imported.logoSource
-    if (item.websiteUrl && !form.websiteUrl) {
-      form.websiteUrl = item.websiteUrl
+    let result: { logoUrl: string; logoSource: string }
+    if (upload) {
+      const base64 = await readFileAsBase64(choice)
+      if (version !== selectionVersion) return
+      result = await api.uploadSubscriptionLogo({ filename: choice.name, contentType: choice.type, base64 })
+    } else {
+      result = await api.importSubscriptionLogo({ logoUrl: choice.logoUrl, source: choice.source })
     }
-
-    showLogoPanel.value = false
-    await loadLocalLogoLibrary(true)
-    message.success(t('subscriptions.messages.logoSavedAndApplied'))
+    if (version !== selectionVersion) return
+    form.logoUrl = result.logoUrl
+    form.logoSource = result.logoSource
+    if (!upload && choice.websiteUrl && !website && !form.websiteUrl && name === form.name) {
+      form.websiteUrl = choice.websiteUrl
+    }
+    if (panel === panelVersion) closeLogoPanel()
+    // Reload usage counts on next open instead of blocking the selection.
+    libraryVersion++
+    loadingLocalLogoLibrary.value = false
+    localLogoLibrary.value = []
+    if (showLogoPanel.value) void loadLocalLogoLibrary()
+    message.success(t(upload ? 'subscriptions.messages.logoUploadSuccess' : 'subscriptions.messages.logoSavedAndApplied'))
   } catch (error) {
-    message.error(error instanceof Error ? error.message : t('subscriptions.messages.logoImportFailed'))
+    if (version !== selectionVersion) return
+    message.error(error instanceof Error ? error.message :
+      t(upload ? 'subscriptions.messages.logoUploadFailed' : 'subscriptions.messages.logoImportFailed'))
+  } finally {
+    if (version === selectionVersion) applyingLogo.value = false
   }
 }
 
 function applyLocalLogoCandidate(item: LogoSearchResult) {
+  cancelLogoSelection()
   form.logoUrl = item.logoUrl
   form.logoSource = item.source
-  showLogoPanel.value = false
+  closeLogoPanel()
   message.success(t('subscriptions.messages.logoReused'))
 }
 
 async function deleteLocalLogo(item: LogoSearchResult) {
   if (!item.filename) return
-
+  const draft = draftVersion
   try {
     await api.deleteSubscriptionLogoFromLibrary(item.filename)
+    if (draft !== draftVersion) return
     localLogoLibrary.value = localLogoLibrary.value.filter((entry) => entry.logoUrl !== item.logoUrl)
     if (form.logoUrl === item.logoUrl) {
       form.logoUrl = ''
@@ -837,36 +873,21 @@ async function deleteLocalLogo(item: LogoSearchResult) {
     }
     message.success(t('subscriptions.messages.localLogoDeleted'))
   } catch (error) {
+    if (draft !== draftVersion) return
     message.error(error instanceof Error ? error.message : t('subscriptions.messages.logoDeleteFailed'))
   }
 }
 
-async function handleLogoFileChange(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0]
+function handleLogoFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
   if (!file) return
-
-  try {
-    const base64 = await readFileAsBase64(file)
-    const uploaded = await api.uploadSubscriptionLogo({
-      filename: file.name,
-      contentType: file.type,
-      base64
-    })
-
-    form.logoUrl = uploaded.logoUrl
-    form.logoSource = uploaded.logoSource
-    await loadLocalLogoLibrary(true)
-    message.success(t('subscriptions.messages.logoUploadSuccess'))
-  } catch (error) {
-    message.error(error instanceof Error ? error.message : t('subscriptions.messages.logoUploadFailed'))
-  } finally {
-    if (logoFileInputRef.value) {
-      logoFileInputRef.value.value = ''
-    }
-  }
+  input.value = ''
+  void applyLogo(file)
 }
 
 function clearLogo() {
+  cancelLogoSelection()
   form.logoUrl = ''
   form.logoSource = ''
 }
@@ -966,6 +987,7 @@ function handleNextRenewalDateUpdate(value: number | null) {
 }
 
 function submit() {
+  if (props.saving || applyingLogo.value) return
   const validation = validateSubscriptionForm({
     name: form.name,
     description: form.description,

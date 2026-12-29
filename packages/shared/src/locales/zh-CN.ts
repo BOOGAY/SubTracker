@@ -908,6 +908,7 @@ export default {
         upload: '点击上传',
         placeholder: 'Logo',
         panelTitle: '选择 Logo',
+        cancelSelection: '取消选图',
         webTab: '网络搜索 ({count})',
         libraryTab: '本地已保存 ({count})',
         searching: '正在搜索 Logo...',
