@@ -106,6 +106,14 @@ function unwrap<T>(res: { data: Envelope<T> }): T {
 
 const inflightMutationRequests = new Map<string, { session: string | null; promise: Promise<unknown> }>()
 
+let pendingSettings: { revision: number; token: string | null; key: string; promise: Promise<Settings> } | undefined
+
+function requireSession(revision: number, token: string | null) {
+  if (getSessionRevision() !== revision || getStoredToken() !== token) {
+    throw new Error(getMessage(getAppLocale(), 'common.errors.sessionChanged'))
+  }
+}
+
 function stableSerialize(value: unknown): string {
   if (value === null || value === undefined) return String(value)
   if (typeof value !== 'object') return JSON.stringify(value)
@@ -128,9 +136,7 @@ function withMutationSingleFlight<T>(method: string, url: string, payload: unkno
   }
 
   const inflight = request().then(result => {
-    if (getSessionRevision() !== revision || getStoredToken() !== session) {
-      throw new Error(getMessage(getAppLocale(), 'common.errors.sessionChanged'))
-    }
+    requireSession(revision, session)
     return result
   }).finally(() => {
     if (inflightMutationRequests.get(key)?.promise === inflight) inflightMutationRequests.delete(key)
@@ -353,14 +359,42 @@ export const api = {
     return unwrap<CalendarEvent[]>((await client.get('/calendar/events', { params })) as { data: Envelope<CalendarEvent[]> })
   },
 
-  async getSettings() {
-    return withMutationSingleFlight('GET', '/settings', undefined, async () =>
-      unwrap<Settings>((await client.get('/settings')) as { data: Envelope<Settings> })
-    )
+  async getSettings(signal?: AbortSignal) {
+    const read = async () => unwrap<Settings>(await client.get<Envelope<Settings>>('/settings', { signal }))
+    // Vue Query owns the lifecycle of its reads. Reusing an older promise
+    // here would undo cancelQueries when a save triggers a fresh request.
+    if (!signal) return withMutationSingleFlight('GET', '/settings', undefined, read)
+    const revision = getSessionRevision()
+    const token = getStoredToken()
+    const settings = await read()
+    requireSession(revision, token)
+    return settings
   },
 
   async updateSettings(payload: Partial<Settings>) {
-    return patchOnce<Settings>('/settings', payload)
+    // Every PATCH returns a complete snapshot. Keep independent sections in
+    // click order so a slow first response cannot restore an older snapshot.
+    const revision = getSessionRevision()
+    const token = getStoredToken()
+    const previous = pendingSettings?.revision === revision && pendingSettings.token === token
+      ? pendingSettings
+      : undefined
+    const key = stableSerialize(payload)
+    if (previous?.key === key) return previous.promise
+
+    // Later edits to a reactive form must not change what was submitted.
+    const body = previous ? JSON.parse(JSON.stringify(payload)) : payload
+    const send = () => {
+      requireSession(revision, token)
+      return patchOnce<Settings>('/settings', body)
+    }
+    const promise = previous ? previous.promise.then(send, send) : send()
+    pendingSettings = { revision, token, key, promise }
+    try {
+      return await promise
+    } finally {
+      if (pendingSettings?.promise === promise) pendingSettings = undefined
+    }
   },
 
   async getExchangeRateSnapshot() {

@@ -820,7 +820,7 @@ import { t, getDefaultAiPromptByLocale, getDefaultAiSummaryPromptByLocale } from
 import { api } from '@/composables/api'
 import { EXCHANGE_RATE_SNAPSHOT_QUERY_KEY, useExchangeRateSnapshotQuery } from '@/composables/exchange-rate-query'
 import { NOTIFICATION_WEBHOOK_QUERY_KEY, useNotificationWebhookQuery } from '@/composables/notification-webhook-query'
-import { SETTINGS_QUERY_KEY, useSettingsQuery } from '@/composables/settings-query'
+import { cacheSavedSettings, SETTINGS_QUERY_KEY, useSettingsQuery } from '@/composables/settings-query'
 import PageHeader from '@/components/PageHeader.vue'
 import AppriseTargetsModal from '@/components/AppriseTargetsModal.vue'
 import NotificationTemplatesModal from '@/components/NotificationTemplatesModal.vue'
@@ -1384,9 +1384,9 @@ watch(
   { immediate: true }
 )
 
-function applySavedSettings(result: Settings) {
+async function applySavedSettings(result: Settings) {
+  await cacheSavedSettings(queryClient, result)
   Object.assign(settingsForm, cloneSettingsForForm(result))
-  queryClient.setQueryData(SETTINGS_QUERY_KEY, result)
 }
 
 async function refreshConvertedAmounts() {
@@ -1418,7 +1418,7 @@ async function saveBasicSettings() {
       enableTagBudgets: settingsForm.enableTagBudgets,
       defaultOverdueReminderRules: settingsForm.defaultOverdueReminderRules
     })
-    applySavedSettings(result)
+    await applySavedSettings(result)
     message.success(t('settings.messages.basicSaved'))
     targetCurrency.value = settingsForm.baseCurrency.toUpperCase()
     await Promise.all([
@@ -1444,7 +1444,7 @@ async function saveEmailSettings() {
       smtpConfig: settingsForm.smtpConfig,
       resendConfig: settingsForm.resendConfig
     })
-    applySavedSettings(result)
+    await applySavedSettings(result)
     message.success(settingsForm.emailNotificationsEnabled ? t('settings.messages.emailSaved') : t('settings.messages.emailDisabled'))
   } finally {
     savingEmailSettings.value = false
@@ -1460,7 +1460,7 @@ async function savePushplusSettings() {
       pushplusNotificationsEnabled: settingsForm.pushplusNotificationsEnabled,
       pushplusConfig: settingsForm.pushplusConfig
     })
-    applySavedSettings(result)
+    await applySavedSettings(result)
     message.success(settingsForm.pushplusNotificationsEnabled ? t('settings.messages.pushplusSaved') : t('settings.messages.pushplusDisabled'))
   } finally {
     savingPushplusSettings.value = false
@@ -1476,7 +1476,7 @@ async function saveTelegramSettings() {
       telegramNotificationsEnabled: settingsForm.telegramNotificationsEnabled,
       telegramConfig: settingsForm.telegramConfig
     })
-    applySavedSettings(result)
+    await applySavedSettings(result)
     message.success(settingsForm.telegramNotificationsEnabled ? t('settings.messages.telegramSaved') : t('settings.messages.telegramDisabled'))
   } finally {
     savingTelegramSettings.value = false
@@ -1492,7 +1492,7 @@ async function saveServerchanSettings() {
       serverchanNotificationsEnabled: settingsForm.serverchanNotificationsEnabled,
       serverchanConfig: settingsForm.serverchanConfig
     })
-    applySavedSettings(result)
+    await applySavedSettings(result)
     message.success(settingsForm.serverchanNotificationsEnabled ? t('settings.messages.serverchanSaved') : t('settings.messages.serverchanDisabled'))
   } finally {
     savingServerchanSettings.value = false
@@ -1508,7 +1508,7 @@ async function saveGotifySettings() {
       gotifyNotificationsEnabled: settingsForm.gotifyNotificationsEnabled,
       gotifyConfig: settingsForm.gotifyConfig
     })
-    applySavedSettings(result)
+    await applySavedSettings(result)
     message.success(settingsForm.gotifyNotificationsEnabled ? t('settings.messages.gotifySaved') : t('settings.messages.gotifyDisabled'))
   } finally {
     savingGotifySettings.value = false
@@ -1524,7 +1524,7 @@ async function saveBarkSettings() {
       barkNotificationsEnabled: settingsForm.barkNotificationsEnabled,
       barkConfig: settingsForm.barkConfig
     })
-    applySavedSettings(result)
+    await applySavedSettings(result)
     message.success(settingsForm.barkNotificationsEnabled ? t('settings.messages.barkSaved') : t('settings.messages.barkDisabled'))
   } finally {
     savingBarkSettings.value = false
@@ -1540,7 +1540,7 @@ async function saveNotifyxSettings() {
       notifyxNotificationsEnabled: settingsForm.notifyxNotificationsEnabled,
       notifyxConfig: settingsForm.notifyxConfig
     })
-    applySavedSettings(result)
+    await applySavedSettings(result)
     message.success(settingsForm.notifyxNotificationsEnabled ? t('settings.messages.notifyxSaved') : t('settings.messages.notifyxDisabled'))
   } finally {
     savingNotifyxSettings.value = false
@@ -1558,7 +1558,7 @@ async function saveAppriseSettings() {
       appriseNotificationsEnabled: settingsForm.appriseNotificationsEnabled,
       appriseConfig: payload
     })
-    applySavedSettings(result)
+    await applySavedSettings(result)
     if (result.appriseConfig.lastSyncStatus === 'failed' && result.appriseConfig.lastSyncError) {
       message.warning(t('settings.messages.appriseSavedWithSyncFailure', { error: result.appriseConfig.lastSyncError }))
     } else {
@@ -1590,7 +1590,7 @@ async function saveAiSettings() {
         dashboardSummaryPromptTemplate
       }
     })
-    applySavedSettings(result)
+    await applySavedSettings(result)
     aiPromptInput.value = result.aiConfig.promptTemplate.trim() || getDefaultAiPromptByLocale()
     dashboardSummaryPromptInput.value = result.aiConfig.dashboardSummaryPromptTemplate.trim() || getDefaultAiSummaryPromptByLocale()
     message.success(settingsForm.aiConfig.enabled ? t('settings.messages.aiSaved') : t('settings.messages.aiDisabled'))
@@ -1722,7 +1722,7 @@ async function handleForgotPasswordToggleChange(value: boolean) {
     const result = await api.updateSettings({
       forgotPasswordEnabled: value
     })
-    applySavedSettings(result)
+    await applySavedSettings(result)
     message.success(value ? t('settings.messages.forgotPasswordEnabled') : t('settings.messages.forgotPasswordDisabled'))
   } catch (error) {
     settingsForm.forgotPasswordEnabled = previousValue
@@ -1820,7 +1820,7 @@ async function handleNotificationTemplatesSave(config: NotificationTemplateConfi
     const result = await api.updateSettings({
       notificationTemplateConfig: config
     })
-    applySavedSettings(result)
+    await applySavedSettings(result)
     showNotificationTemplatesModal.value = false
     message.success(t('settings.messages.notificationTemplatesSaved'))
   } catch (error) {

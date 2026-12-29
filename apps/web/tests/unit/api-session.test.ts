@@ -6,7 +6,7 @@ import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import type { AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api } from '@/composables/api'
-import { useSettingsQuery } from '@/composables/settings-query'
+import { cacheSavedSettings, SETTINGS_QUERY_KEY, useSettingsQuery } from '@/composables/settings-query'
 import { useAuthStore } from '@/stores/auth'
 import { clearAuthSession, getStoredToken, saveAuthSession } from '@/utils/auth-storage'
 import { watchPageSession } from '@/utils/page-session'
@@ -131,6 +131,123 @@ describe('session changes during requests', () => {
     await expect(refresh).rejects.toThrow('登录状态已变更')
     expect(auth.username).toBe('second')
     expect(auth.mustChangePassword).toBe(false)
+  })
+
+  it('starts a fresh settings read after a budget save instead of adopting a cancelled snapshot', async () => {
+    const pinia = createPinia()
+    useAuthStore(pinia).setSession('same', 'owner')
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const old = deferred()
+    const snapshot = (amount: number) => ({ tagBudgets: { video: amount } })
+    let reads = 0
+    adapter.mockImplementation(async (config: InternalAxiosRequestConfig) => {
+      const prior = config.method === 'get' && ++reads === 1
+      if (prior) await old.waiting
+      return { config, data: { data: snapshot(prior ? 100 : 200) } }
+    })
+    const wrapper = mount({
+      setup() { useSettingsQuery(); return () => null }
+    }, { global: { plugins: [pinia, [VueQueryPlugin, { queryClient: client }]] } })
+    try {
+      await flushPromises()
+      expect(reads).toBe(1)
+      const result = await api.updateSettings(snapshot(200))
+      await cacheSavedSettings(client, result)
+      expect(adapter.mock.calls[0][0].signal.aborted).toBe(true)
+      const refreshing = client.invalidateQueries({ queryKey: SETTINGS_QUERY_KEY })
+      await flushPromises()
+      old.resolve()
+      await refreshing
+      expect(client.getQueryData(SETTINGS_QUERY_KEY)).toEqual(snapshot(200))
+      expect(reads).toBe(2)
+    } finally {
+      old.resolve()
+      wrapper.unmount()
+      client.clear()
+    }
+  })
+
+  it('orders settings writes, snapshots queued edits and still coalesces adjacent duplicate clicks', async () => {
+    saveAuthSession('same', 'owner')
+    const gate = deferred()
+    adapter.mockImplementation(async (config: InternalAxiosRequestConfig) => {
+      if (JSON.parse(config.data).monthlyBudgetBase === 100) await gate.waiting
+      return { config, data: { data: JSON.parse(config.data) } }
+    })
+    const first = api.updateSettings({ monthlyBudgetBase: 100 })
+    const next = { tagBudgets: { video: 200 } }
+    const second = api.updateSettings(next)
+    const duplicate = api.updateSettings(next)
+    next.tagBudgets.video = 500
+    const started = adapter.mock.calls.length
+    gate.resolve()
+    await first
+    expect(await second).toEqual({ tagBudgets: { video: 200 } })
+    expect(await duplicate).toEqual({ tagBudgets: { video: 200 } })
+    expect(started).toBe(1)
+    expect(adapter).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a deliberate change back to the first value behind a different queued edit', async () => {
+    saveAuthSession('same', 'owner')
+    const gate = deferred()
+    const sent: number[] = []
+    adapter.mockImplementation(async (config: InternalAxiosRequestConfig) => {
+      const settings = JSON.parse(config.data)
+      sent.push(settings.monthlyBudgetBase)
+      if (sent.length === 1) await gate.waiting
+      return { config, data: { data: settings } }
+    })
+    const edits = [100, 200, 100].map(monthlyBudgetBase => api.updateSettings({ monthlyBudgetBase }))
+    gate.resolve()
+    await Promise.all(edits)
+    expect(sent).toEqual([100, 200, 100])
+  })
+
+  it.each(['first', 'second'])('does not replay an old edit after signing back in with token %s', async token => {
+    saveAuthSession('first', 'owner')
+    const gate = deferred()
+    rejectAfter(gate.waiting, 'invalid_credentials')
+    adapter.mockImplementation(async (config: InternalAxiosRequestConfig) => ({ config, data: { data: JSON.parse(config.data) } }))
+    const failed = api.updateSettings({ baseCurrency: 'USD' })
+    const queued = api.updateSettings({ monthlyBudgetBase: 100 })
+    clearAuthSession()
+    saveAuthSession(token, 'owner')
+    const later = api.updateSettings({ monthlyBudgetBase: 200 })
+    const outbound = adapter.mock.calls.map(([config]) => config.headers.Authorization)
+    gate.resolve()
+    await expect(failed).rejects.toThrow('Rejected')
+    await expect(queued).rejects.toThrow(/登录状态已变更|session changed/i)
+    await expect(later).resolves.toEqual({ monthlyBudgetBase: 200 })
+    expect(outbound).toEqual(['Bearer first', `Bearer ${token}`])
+    expect(adapter).toHaveBeenCalledTimes(2)
+  })
+
+  it('releases the next save when the first one failed in the same session', async () => {
+    saveAuthSession('same', 'owner')
+    const gate = deferred()
+    rejectAfter(gate.waiting, 'invalid_credentials')
+    adapter.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => ({ config, data: { data: JSON.parse(config.data) } }))
+    const first = api.updateSettings({ baseCurrency: 'USD' })
+    const queued = api.updateSettings({ monthlyBudgetBase: 80 })
+    gate.resolve()
+    await expect(first).rejects.toThrow('Rejected')
+    await expect(queued).resolves.toEqual({ monthlyBudgetBase: 80 })
+    expect(adapter).toHaveBeenCalledTimes(2)
+  })
+
+  it('also rejects a cancelled-era settings response if the same token is reused', async () => {
+    saveAuthSession('same', 'owner')
+    const gate = deferred()
+    adapter.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => {
+      await gate.waiting
+      return { config, data: { data: { monthlyBudgetBase: 100 } } }
+    })
+    const pending = api.getSettings(new AbortController().signal)
+    clearAuthSession()
+    saveAuthSession('same', 'owner')
+    gate.resolve()
+    await expect(pending).rejects.toThrow(/登录状态已变更|session changed/i)
   })
 
   it('starts settings after login and stops fetching on logout', async () => {

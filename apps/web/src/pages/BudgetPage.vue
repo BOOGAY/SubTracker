@@ -165,7 +165,7 @@ import { WalletOutline } from '@vicons/ionicons5'
 import { t } from '@/locales'
 import { api } from '@/composables/api'
 import { BUDGET_STATISTICS_QUERY_KEY, useBudgetStatisticsQuery } from '@/composables/budget-statistics-query'
-import { SETTINGS_QUERY_KEY, useSettingsQuery } from '@/composables/settings-query'
+import { cacheSavedSettings, SETTINGS_QUERY_KEY, useSettingsQuery } from '@/composables/settings-query'
 import { TAGS_QUERY_KEY, useTagsQuery } from '@/composables/tags-query'
 import ChartView from '@/components/ChartView.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -358,8 +358,7 @@ async function saveTagBudgets(tagBudgets: Record<string, number>) {
   try {
     const result = await api.updateSettings({ tagBudgets })
     tagBudgetModalVisible.value = false
-    await queryClient.cancelQueries({ queryKey: SETTINGS_QUERY_KEY })
-    queryClient.setQueryData(SETTINGS_QUERY_KEY, result)
+    await cacheSavedSettings(queryClient, result)
     message.success(t('budgets.messages.saved'))
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: BUDGET_STATISTICS_QUERY_KEY }),
