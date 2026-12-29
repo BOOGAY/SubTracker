@@ -25,7 +25,8 @@ vi.mock('../../src/db', () => ({
   }
 }))
 
-vi.mock('../../src/services/exchange-rate.service', () => ({
+vi.mock('../../src/services/exchange-rate.service', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/services/exchange-rate.service')>(),
   getBaseCurrency: subscriptionMocks.getBaseCurrencyMock,
   ensureExchangeRates: subscriptionMocks.ensureExchangeRatesMock
 }))

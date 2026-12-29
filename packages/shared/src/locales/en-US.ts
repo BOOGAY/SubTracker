@@ -395,6 +395,7 @@ export default {
       baseCurrencyTag: 'Base: {currency}',
       supportedCurrenciesTag: 'Supports {count} currencies',
       selectCurrenciesToConvert: 'Choose currencies to convert',
+      rateUnavailable: 'No rate available. Refresh exchange rates or choose other currencies.',
       emailResend: 'Resend · To: {to}',
       emailSmtp: 'SMTP {host} · To: {to}'
     },
@@ -462,6 +463,7 @@ export default {
       aiVisionTestSuccess: 'Vision test succeeded: {provider} / {model} / {response}',
       aiVisionTestFailed: 'AI vision test failed',
       ratesRefreshed: 'Exchange rates updated',
+      ratesRetained: 'Could not refresh exchange rates. The last valid rates are still in use.',
       credentialsUpdated: 'Credentials updated',
       forgotPasswordEnabled: 'Password reset via notifications enabled',
       forgotPasswordDisabled: 'Password reset via notifications disabled',
@@ -1538,6 +1540,7 @@ Hard requirements:
         renewFailed: 'Renew failed',
         renewalConflict: 'The subscription changed. No payment was recorded. Refresh and check the renewal date.',
         invalidBillingInterval: 'Cannot calculate the next renewal. Check the billing interval and renewal date.',
+        exchangeRateUnavailable: 'No valid exchange rate is available. No payment was recorded. Check the currency and refresh exchange rates.',
         activeDeleteNotAllowed: 'Active subscriptions cannot be deleted directly. Pause or cancel them first.',
         batchPauseOnlyActive: 'Only active subscriptions can be paused in batch mode',
         batchCancelOnlyActive: 'Only active subscriptions can be cancelled in batch mode',

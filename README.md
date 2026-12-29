@@ -93,6 +93,10 @@ Renewals follow calendar days in the application timezone. A monthly cycle start
 
 Advancing the due date and recording the payment share a transaction. If another tab or a background job changed the subscription first, check the updated date and payment history before retrying. A batch clears successful selections so you can retry the failed items.
 
+Base-currency payments need no rate lookup. Foreign payments in a batch share one snapshot. A failed refresh retains the last valid snapshot and marks it stale. If a quote is missing, manual renewal explains the failure and automatic renewal leaves that due date untouched for a later scan. Other subscriptions can still renew. Details show the remaining value in its original currency. Each payment stores the quoted rate separately from the converted amount rounded to two decimals.
+
+Custom rate providers must return a `rates` object with uppercase currency codes, positive finite values and at least one foreign currency. Any declared `base` or `base_code` must match the request. The base rate is optional and must equal 1 if supplied. The converter supports extra codes such as USDT. Subscriptions and the base currency setting use three-letter codes.
+
 API clients can send an `expected` object containing the full `nextRenewalDate` and `updatedAt` timestamps from the displayed subscription. For batches, send an `expected` array with one entry per selected ID and include its `id`. Older clients can omit this field. In that case the server can only detect concurrent changes made after it reads the subscription. Check payment history before retrying a timed-out request.
 
 ## Importing from Wallos

@@ -19,7 +19,10 @@ import {
   setSubscriptionOrder,
   sortSubscriptionsByOrder
 } from '../services/subscription-order.service'
-import { InvalidBillingInterval, RenewalConflict, SubscriptionNotFound, renewSubscription } from '../services/subscription.service'
+import {
+  createRenewalQuoter, InvalidBillingInterval, RenewalConflict, RenewalRateUnavailable,
+  SubscriptionNotFound, renewSubscription
+} from '../services/subscription.service'
 import {
   createNotificationPlans,
   NotificationPlanConflict,
@@ -40,7 +43,7 @@ import {
   deriveNotifyDaysBeforeFromAdvanceRules,
   normalizeOptionalReminderRules
 } from '../services/reminder-rules.service'
-import { ensureExchangeRates } from '../services/exchange-rate.service'
+import { ensureExchangeRates, ExchangeRateProviderUnavailable, getBaseCurrency } from '../services/exchange-rate.service'
 import { getAppTimezone, getDefaultAdvanceReminderRulesSetting } from '../services/settings.service'
 import { formatDateInTimezone, parseDateInTimezone, startOfDayDateInTimezone } from '../utils/timezone'
 import { billingBoundaryDay } from '../utils/calendar-interval'
@@ -211,19 +214,29 @@ async function buildSubscriptionDetailResponse(
   if (!row) return null
 
   const flatRow = flattenSubscriptionTags(row)
-  const paymentRecords = await prisma.paymentRecord.findMany({
-    where: { subscriptionId: flatRow.id },
-    orderBy: [{ periodEnd: 'desc' }, { paidAt: 'desc' }]
+  // A manual payment can use a different currency from the subscription.
+  // Only the most recent payment aligned to this cycle affects its value.
+  const [paymentRecords, baseCurrency] = await Promise.all([
+    prisma.paymentRecord.findMany({
+      where: { subscriptionId: flatRow.id, periodEnd: flatRow.nextRenewalDate },
+      orderBy: [{ paidAt: 'desc' }, { periodStart: 'desc' }],
+      take: 1
+    }),
+    getBaseCurrency()
+  ])
+  const currency = paymentRecords[0]?.currency ?? flatRow.currency
+  const exchangeRates = currency.toUpperCase() === baseCurrency ? null : await ensureExchangeRates(baseCurrency).catch(error => {
+    if (error instanceof ExchangeRateProviderUnavailable) return null
+    throw error
   })
-  const exchangeRates = await ensureExchangeRates()
 
   return {
     ...flatRow,
-    ...calculateSubscriptionRemainingValue(flatRow, paymentRecords, new Date(), timezone, {
+    ...calculateSubscriptionRemainingValue(flatRow, paymentRecords, new Date(), timezone, exchangeRates ? {
       baseCurrency: exchangeRates.baseCurrency,
       exchangeRatesBaseCurrency: exchangeRates.baseCurrency,
       exchangeRates: exchangeRates.rates
-    })
+    } : undefined)
   }
 }
 
@@ -378,6 +391,7 @@ export async function subscriptionRoutes(app: FastifyInstance) {
 
     const expected = new Map(parsed.data.expected?.map(item => [item.id, item]))
     const timezone = await getAppTimezone()
+    const quoteRenewal = createRenewalQuoter()
     const result = await runBatchAction(parsed.data.ids, async (id, row) => {
       try {
         await renewSubscription(id, {
@@ -385,9 +399,10 @@ export async function subscriptionRoutes(app: FastifyInstance) {
           expected: expected.get(id) ?? {
             nextRenewalDate: row.nextRenewalDate.toISOString(), updatedAt: row.updatedAt.toISOString()
           }
-        })
+        }, quoteRenewal)
       } catch (error) {
-        if (error instanceof RenewalConflict || error instanceof SubscriptionNotFound || error instanceof InvalidBillingInterval) throw error
+        if (error instanceof RenewalConflict || error instanceof SubscriptionNotFound ||
+            error instanceof InvalidBillingInterval || error instanceof RenewalRateUnavailable) throw error
         throw new Error(getMessage(request.locale ?? 'zh-CN', 'api.errors.subscriptions.renewFailed'))
       }
     }, { locale: request.locale })
@@ -827,6 +842,9 @@ export async function subscriptionRoutes(app: FastifyInstance) {
       return sendOk(reply, result)
     } catch (error) {
       if (error instanceof InvalidBillingInterval) return sendInvalidBillingInterval(reply)
+      if (error instanceof RenewalRateUnavailable) {
+        return sendError(reply, 422, 'exchange_rate_unavailable', 'api.errors.subscriptions.exchangeRateUnavailable')
+      }
       if (error instanceof RenewalConflict) {
         return sendError(reply, 409, 'renewal_conflict', 'api.errors.subscriptions.renewalConflict', undefined, {
           locale: request.locale

@@ -1,5 +1,5 @@
 import { billingBoundaryDay, calendarDayDifference } from '../utils/calendar-interval'
-import { convertAmount } from '../utils/money'
+import { tryConvertAmount } from '../utils/money'
 import { formatDateInTimezone, parseDateInTimezone } from '../utils/timezone'
 
 type PaymentRecordLike = {
@@ -100,25 +100,27 @@ export function calculateSubscriptionRemainingValue(
   const totalCycleDays = Math.max(calendarDayDifference(packageEndDay, cycleStartDay) + 1, 1)
   const normalizedRemainingDays = Math.max(calendarDayDifference(actualEndDay, formatDateInTimezone(now, timezone)), 0)
   const remainingRatio = Number((normalizedRemainingDays / totalCycleDays).toFixed(4))
-  const remainingValueCurrency = options?.baseCurrency?.toUpperCase() || cycleCurrency
   const rawRemainingValue = Number(Math.max(cycleAmount * remainingRatio, 0).toFixed(2))
-  const remainingValue =
-    options?.baseCurrency && options.exchangeRatesBaseCurrency && options.exchangeRates
-      ? convertAmount(
+  // Without a quote the subscription must still open so the user can fix it.
+  // Keep both the amount and its unit in the original currency.
+  const baseCurrency = options?.baseCurrency?.toUpperCase()
+  const converted =
+    baseCurrency && options?.exchangeRatesBaseCurrency && options.exchangeRates
+      ? tryConvertAmount(
           rawRemainingValue,
           cycleCurrency,
-          options.baseCurrency,
+          baseCurrency,
           options.exchangeRatesBaseCurrency,
           options.exchangeRates
         )
-      : rawRemainingValue
+      : null
 
   return {
     currentCycleStartDate: cycleStartDay,
     currentCycleEndDate: actualEndDay,
     remainingDays: normalizedRemainingDays,
     remainingRatio,
-    remainingValue,
-    remainingValueCurrency
+    remainingValue: converted ?? rawRemainingValue,
+    remainingValueCurrency: converted === null ? cycleCurrency : baseCurrency ?? cycleCurrency
   }
 }

@@ -14,7 +14,7 @@
             <n-grid :cols="formCols" :x-gap="12">
               <n-grid-item>
                 <n-form-item :label="t('settings.labels.baseCurrency')">
-                  <n-select v-model:value="settingsForm.baseCurrency" :options="allCurrencyOptions" filterable />
+                  <n-select v-model:value="settingsForm.baseCurrency" :options="baseCurrencyOptions" filterable />
                 </n-form-item>
               </n-grid-item>
               <n-grid-item>
@@ -200,13 +200,14 @@
             </div>
             <n-input-number v-model:value="converterAmount" :min="0" :precision="4" style="width: 100%" />
             <n-card size="small" embedded>
-              <template v-if="sourceCurrency && targetCurrency">
+              <template v-if="!sourceCurrency || !targetCurrency">{{ t('settings.summary.selectCurrenciesToConvert') }}</template>
+              <template v-else-if="converterRate !== null && convertedPreview !== null">
                 <div class="converter-main">
                   {{ Number(converterAmount || 0).toFixed(4) }} {{ sourceCurrency }} = {{ convertedPreview.toFixed(4) }} {{ targetCurrency }}
                 </div>
-                <div class="converter-sub">1 {{ sourceCurrency }} = {{ converterRateDisplay }} {{ targetCurrency }}</div>
+                <div class="converter-sub">1 {{ sourceCurrency }} = {{ converterRate.toFixed(4) }} {{ targetCurrency }}</div>
               </template>
-              <template v-else>{{ t('settings.summary.selectCurrenciesToConvert') }}</template>
+              <template v-else>{{ t('settings.summary.rateUnavailable') }}</template>
             </n-card>
           </n-space>
         </n-card>
@@ -828,8 +829,8 @@ import SubtrackerBackupModal from '@/components/SubtrackerBackupModal.vue'
 import WallosImportModal from '@/components/WallosImportModal.vue'
 import { useAuthStore } from '@/stores/auth'
 import { isRememberedSession } from '@/utils/auth-storage'
-import { buildCurrencyOptions } from '@/utils/currency'
-import { swapCurrencyPair } from '@/utils/currency-converter'
+import { buildCurrencyOptions, isRecordCurrency } from '@/utils/currency'
+import { conversionRate, swapCurrencyPair } from '@/utils/currency-converter'
 import { cloneSettingsForForm, type SettingsPageForm } from '@/utils/settings-form'
 import { buildTimeZoneOptions, formatDateTimeInTimezone, normalizeAppTimezone } from '@/utils/timezone'
 import { useLocalizedMessage } from '@/utils/localized-message'
@@ -1674,7 +1675,9 @@ async function refreshRates() {
     if (session !== authStore.token) return
     queryClient.setQueryData(EXCHANGE_RATE_SNAPSHOT_QUERY_KEY, updated)
     await refreshConvertedAmounts()
-    if (session === authStore.token) message.success(t('settings.messages.ratesRefreshed'))
+    if (session !== authStore.token) return
+    if (updated.isStale) message.warning(t('settings.messages.ratesRetained'))
+    else message.success(t('settings.messages.ratesRefreshed'))
   } catch (error) {
     if (session === authStore.token) message.error(error instanceof Error ? error.message : t('common.errors.requestFailed'))
   } finally {
@@ -1952,43 +1955,25 @@ const supportedCurrencies = computed(() => {
 
 const supportedCurrencyCount = computed(() => supportedCurrencies.value.length)
 const allCurrencyOptions = computed(() => buildCurrencyOptions(supportedCurrencies.value))
+const baseCurrencyOptions = computed(() => allCurrencyOptions.value.filter(option => isRecordCurrency(option.value)))
 const timeZoneOptions = computed(() => buildTimeZoneOptions())
 
 const currentRates = computed(() => {
   if (!snapshot.value) return []
   const targetBaseCurrency = settingsForm.baseCurrency.toUpperCase()
-  const snapshotBase = snapshot.value.baseCurrency
-  const rates = snapshot.value.rates
-
   return watchedCurrencies
-    .filter((code) => code !== targetBaseCurrency && rates[code])
-    .map((code) => ({
-      currency: code,
-      rate: Number(
-        (
-          (code === snapshotBase ? 1 : 1 / (rates[code] ?? 1)) *
-          (targetBaseCurrency === snapshotBase ? 1 : rates[targetBaseCurrency] ?? 1)
-        ).toFixed(4)
-      )
-    }))
+    .filter(code => code !== targetBaseCurrency)
+    .flatMap(currency => {
+      const rate = conversionRate(currency, targetBaseCurrency, snapshot.value)
+      return rate === null ? [] : [{ currency, rate }]
+    })
 })
 
+const converterRate = computed(() => conversionRate(sourceCurrency.value, targetCurrency.value, snapshot.value))
 const convertedPreview = computed(() => {
-  if (!snapshot.value || !sourceCurrency.value || !targetCurrency.value) return 0
-
-  const from = sourceCurrency.value.toUpperCase()
-  const to = targetCurrency.value.toUpperCase()
-  const rates = snapshot.value.rates
-  const base = snapshot.value.baseCurrency
-
-  const sourceToBase = from === base ? 1 : 1 / (rates[from] ?? 1)
-  const baseToTarget = to === base ? 1 : rates[to] ?? 1
-  return Number((Number(converterAmount.value || 0) * sourceToBase * baseToTarget).toFixed(4))
-})
-
-const converterRateDisplay = computed(() => {
-  if (!converterAmount.value) return '0.0000'
-  return Number((convertedPreview.value / Number(converterAmount.value || 1)).toFixed(4)).toFixed(4)
+  if (converterRate.value === null) return null
+  const total = (converterAmount.value ?? 0) * converterRate.value
+  return Number.isFinite(total) ? total : null
 })
 
 const rateColumns = computed(() => [

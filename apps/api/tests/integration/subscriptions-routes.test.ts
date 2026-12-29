@@ -99,7 +99,9 @@ vi.mock('../../src/services/settings.service', () => ({
   getDefaultAdvanceReminderRulesSetting: routeMocks.getDefaultAdvanceReminderRulesSettingMock
 }))
 
-vi.mock('../../src/services/exchange-rate.service', () => ({
+vi.mock('../../src/services/exchange-rate.service', async importOriginal => ({
+  ...await importOriginal<typeof import('../../src/services/exchange-rate.service')>(),
+  getBaseCurrency: async () => 'CNY',
   ensureExchangeRates: routeMocks.ensureExchangeRatesMock
 }))
 

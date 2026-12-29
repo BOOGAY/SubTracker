@@ -1,8 +1,8 @@
-import { Prisma } from '@prisma/client'
+import { Prisma, type PaymentRecord } from '@prisma/client'
 import { prisma } from '../db'
 import { nextBillingDate } from '../utils/date'
-import { ensureExchangeRates, getBaseCurrency } from './exchange-rate.service'
-import { convertAmount } from '../utils/money'
+import { ensureExchangeRates, ExchangeRateProviderUnavailable, getBaseCurrency } from './exchange-rate.service'
+import { tryConvertAmount } from '../utils/money'
 import { getAppTimezone } from './settings.service'
 import { endOfDayDateInTimezone, startOfDayDateInTimezone } from '../utils/timezone'
 import { DEFAULT_APP_LOCALE, getMessage, type AppLocale, type RenewSubscriptionInput } from '@subtracker/shared'
@@ -15,25 +15,44 @@ type RenewableSubscription = NonNullable<Awaited<ReturnType<typeof prisma.subscr
 export class RenewalConflict extends Error {}
 export class SubscriptionNotFound extends Error {}
 export class InvalidBillingInterval extends Error {}
+export class RenewalRateUnavailable extends Error {}
 
-type RenewExecutionContext = {
-  baseCurrency: string
-  rates: Awaited<ReturnType<typeof ensureExchangeRates>>
+async function foreignRates(baseCurrency: string): Promise<Record<string, number>> {
+  try {
+    return (await ensureExchangeRates(baseCurrency)).rates
+  } catch (error) {
+    if (!(error instanceof ExchangeRateProviderUnavailable)) throw error
+    return {}
+  }
 }
+
+// Scope both promises to one scan or request. A local payment never needs
+// the provider, and a foreign batch must not wait for one timeout per row.
+export function createRenewalQuoter() {
+  let base: Promise<string> | undefined
+  let foreign: Promise<Record<string, number>> | undefined
+  return async (amount: number, paidCurrency: string) => {
+    const currency = paidCurrency.toUpperCase()
+    const baseCurrency = await (base ??= getBaseCurrency())
+    const rates: Record<string, number> = currency === baseCurrency ? {} : await (foreign ??= foreignRates(baseCurrency))
+    const convertedAmount = tryConvertAmount(amount, currency, baseCurrency, baseCurrency, rates)
+    if (convertedAmount === null) return null
+    // A sub-cent payment can round to zero without its exchange rate being zero.
+    const unitRate = currency === baseCurrency ? 1 : 1 / rates[currency]
+    if (!Number.isFinite(unitRate) || unitRate <= 0) return null
+    const exchangeRate = Number(unitRate.toFixed(8)) || unitRate
+    return { amount, currency, baseCurrency, convertedAmount, exchangeRate }
+  }
+}
+
+type RenewalQuote = Pick<PaymentRecord, 'amount' | 'currency' | 'baseCurrency' | 'convertedAmount' | 'exchangeRate'>
 
 async function renewSubscriptionFromSnapshot(
   subscription: RenewableSubscription,
   periodEnd: Date,
-  context: RenewExecutionContext,
-  paidAt?: Date,
-  paidAmount?: number,
-  paidCurrency?: string
+  quote: RenewalQuote,
+  paidAt?: Date
 ) {
-  const amount = paidAmount ?? subscription.amount
-  const currency = (paidCurrency ?? subscription.currency).toUpperCase()
-  const convertedAmount = convertAmount(amount, currency, context.baseCurrency, context.rates.baseCurrency, context.rates.rates)
-  const exchangeRate = amount === 0 ? 0 : Number((convertedAmount / amount).toFixed(8))
-
   const periodStart = subscription.nextRenewalDate
 
   return prisma.$transaction(async (tx) => {
@@ -60,11 +79,7 @@ async function renewSubscriptionFromSnapshot(
     const payment = await tx.paymentRecord.create({
       data: {
         subscriptionId: subscription.id,
-        amount,
-        currency,
-        baseCurrency: context.baseCurrency,
-        convertedAmount,
-        exchangeRate,
+        ...quote,
         paidAt: paidAt ?? new Date(),
         periodStart,
         periodEnd
@@ -84,7 +99,7 @@ type RenewalOptions = Omit<RenewSubscriptionInput, 'paidAt'> & {
   locale?: AppLocale
 }
 
-export async function renewSubscription(subscriptionId: string, options: RenewalOptions = {}) {
+export async function renewSubscription(subscriptionId: string, options: RenewalOptions = {}, quoteRenewal = createRenewalQuoter()) {
   const { expected, paidAt, amount, currency, timezone, locale = DEFAULT_APP_LOCALE } = options
   const subscription = await prisma.subscription.findUnique({ where: { id: subscriptionId } })
   if (!subscription) {
@@ -99,19 +114,17 @@ export async function renewSubscription(subscriptionId: string, options: Renewal
 
   const periodEnd = nextBillingDate(subscription, timezone ?? (await getAppTimezone()))
   if (!periodEnd) throw new InvalidBillingInterval(getMessage(locale, 'api.errors.subscriptions.invalidBillingInterval'))
-  const baseCurrency = await getBaseCurrency()
-  const context: RenewExecutionContext = {
-    baseCurrency,
-    rates: await ensureExchangeRates(baseCurrency)
-  }
+  const quote = await quoteRenewal(amount ?? subscription.amount, currency ?? subscription.currency)
+  if (!quote) throw new RenewalRateUnavailable(getMessage(locale, 'api.errors.subscriptions.exchangeRateUnavailable'))
 
-  const result = await renewSubscriptionFromSnapshot(subscription, periodEnd, context, paidAt, amount, currency)
+  const result = await renewSubscriptionFromSnapshot(subscription, periodEnd, quote, paidAt)
   if (!result) throw new RenewalConflict(getMessage(locale, 'api.errors.subscriptions.renewalConflict'))
   return result
 }
 
 async function findRenewableCycles(todayEnd: Date, timezone: string) {
-  const cycles: { subscription: RenewableSubscription; periodEnd: Date }[] = []
+  const cycles: { subscription: RenewableSubscription; periodEnd: Date; quote: RenewalQuote }[] = []
+  const quoteRenewal = createRenewalQuoter()
   let after: Prisma.SubscriptionWhereInput | undefined
   // An invalid page must not starve later rows. Seek by both columns so that
   // identical due dates are stable, and finish selection before updating dates.
@@ -129,7 +142,11 @@ async function findRenewableCycles(todayEnd: Date, timezone: string) {
     })
     for (const subscription of rows) {
       const periodEnd = nextBillingDate(subscription, timezone)
-      if (periodEnd) cycles.push({ subscription, periodEnd })
+      if (!periodEnd) continue
+      // Keep a single snapshot for the scan. Unpriced rows must not consume
+      // a batch slot, even when an entire page uses unsupported currencies.
+      const quote = await quoteRenewal(subscription.amount, subscription.currency)
+      if (quote) cycles.push({ subscription, periodEnd, quote })
       if (cycles.length === AUTO_RENEW_BATCH_LIMIT) break
     }
     if (rows.length < AUTO_RENEW_BATCH_LIMIT) break
@@ -143,12 +160,6 @@ export async function autoRenewDueSubscriptions(today = new Date()) {
   const timezone = await getAppTimezone()
   const todayEnd = endOfDayDateInTimezone(today, timezone)
   const dueSubscriptions = await findRenewableCycles(todayEnd, timezone)
-  if (dueSubscriptions.length === 0) return 0
-  const baseCurrency = await getBaseCurrency()
-  const context: RenewExecutionContext = {
-    baseCurrency,
-    rates: await ensureExchangeRates(baseCurrency)
-  }
 
   let renewedCount = 0
 
@@ -161,7 +172,7 @@ export async function autoRenewDueSubscriptions(today = new Date()) {
       periodEnd &&
       guard < AUTO_RENEW_MAX_CYCLES_PER_SUBSCRIPTION
     ) {
-      const result = await renewSubscriptionFromSnapshot(currentSubscription, periodEnd, context)
+      const result = await renewSubscriptionFromSnapshot(currentSubscription, periodEnd, cycle.quote)
       if (!result) break
       renewedCount += 1
       currentSubscription = result.subscription

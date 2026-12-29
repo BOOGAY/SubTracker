@@ -396,6 +396,7 @@ export default {
       baseCurrencyTag: '基准货币 {currency}',
       supportedCurrenciesTag: '支持 {count} 种货币',
       selectCurrenciesToConvert: '请选择要转换的货币',
+      rateUnavailable: '暂无可用汇率，请刷新汇率或选择其他币种。',
       emailResend: 'Resend · 收件人：{to}',
       emailSmtp: 'Host：{host} · 收件人：{to}'
     },
@@ -463,6 +464,7 @@ export default {
       aiVisionTestSuccess: '视觉测试成功：{provider} / {model} / {response}',
       aiVisionTestFailed: 'AI 视觉测试失败',
       ratesRefreshed: '汇率已刷新',
+      ratesRetained: '汇率刷新失败，继续使用上次有效汇率。',
       credentialsUpdated: '登录凭据已更新',
       forgotPasswordEnabled: '找回密码已开启',
       forgotPasswordDisabled: '找回密码已关闭',
@@ -1535,6 +1537,7 @@ export default {
         renewFailed: '续订失败',
         renewalConflict: '订阅已变更，本次未记账。请刷新后核对续费日期。',
         invalidBillingInterval: '无法计算下一期续费日期。请检查计费周期和续费日期。',
+        exchangeRateUnavailable: '缺少有效汇率，本次未记账。请核对币种并刷新汇率。',
         activeDeleteNotAllowed: '正常中的订阅不能直接删除，请先暂停或停用',
         batchPauseOnlyActive: '批量暂停仅支持正常状态的订阅',
         batchCancelOnlyActive: '批量停用仅支持正常状态的订阅',

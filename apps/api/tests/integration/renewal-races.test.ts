@@ -7,14 +7,15 @@ const app = Fastify()
 const now = new Date('2026-11-01T16:00:00Z')
 const due = new Date('2026-11-01T04:00:00Z')
 const next = new Date('2026-11-02T05:00:00Z')
-const rates = { baseCurrency: 'USD', rates: { USD: 1 } }
-const ensureExchangeRates = vi.fn(async () => rates)
+const rates = { baseCurrency: 'USD', rates: { USD: 1, CAD: 1.25 } }
+const ensureExchangeRates = vi.fn(async (): Promise<{ baseCurrency: string, rates: Record<string, number> }> => rates)
 let service: typeof import('../../src/services/subscription.service')
 
 beforeAll(async () => {
   await initialize()
   vi.doMock('../../src/db', () => ({ prisma: db }))
-  vi.doMock('../../src/services/exchange-rate.service', () => ({
+  vi.doMock('../../src/services/exchange-rate.service', async importOriginal => ({
+    ...await importOriginal<typeof import('../../src/services/exchange-rate.service')>(),
     getBaseCurrency: async () => 'USD', ensureExchangeRates
   }))
   const { setSetting } = await import('../../src/services/settings.service')
@@ -36,9 +37,9 @@ beforeEach(async () => {
   await db.subscription.deleteMany()
 })
 
-function create(id = 'a', nextRenewalDate = due) {
+function create(id = 'a', nextRenewalDate = due, currency = 'USD') {
   return db.subscription.create({ data: {
-    id, name: id, amount: 12, currency: 'USD', billingIntervalUnit: 'day', autoRenew: true,
+    id, name: id, amount: 12, currency, billingIntervalUnit: 'day', autoRenew: true,
     startDate: new Date('2026-01-01T05:00:00Z'), nextRenewalDate
   } })
 }
@@ -120,6 +121,71 @@ describe('renewal interleavings with a real SQLite transaction', () => {
     expect(await db.paymentRecord.findMany()).toMatchObject([{ subscriptionId: 'c', periodStart: due, periodEnd: next }])
   })
 
+  it('skips missing rates before filling the page and catches up after rates recover', async () => {
+    const template = await create('valid')
+    await db.subscription.createMany({ data: Array.from({ length: 100 }, (_, i) => ({
+      ...template, id: 'missing-' + i, currency: i === 0 ? 'EUR' : 'USDT'
+    })) })
+    expect(await service.autoRenewDueSubscriptions(now)).toBe(1)
+    expect(ensureExchangeRates).toHaveBeenCalledOnce()
+    expect(await service.autoRenewDueSubscriptions(now)).toBe(0)
+    expect(await db.paymentRecord.findMany()).toMatchObject([{ subscriptionId: 'valid', convertedAmount: 12 }])
+    expect(await db.subscription.count({ where: { nextRenewalDate: due } })).toBe(100)
+    const recovered = { baseCurrency: 'USD', rates: { USD: 1, EUR: 0.75 } }
+    ensureExchangeRates.mockResolvedValue(recovered)
+    expect(await service.autoRenewDueSubscriptions(now)).toBe(1)
+    expect(await service.autoRenewDueSubscriptions(now)).toBe(0)
+    expect(await db.paymentRecord.findFirst({ where: { subscriptionId: 'missing-0' } })).toMatchObject({
+      currency: 'EUR', amount: 12, convertedAmount: 16, periodStart: due, periodEnd: next
+    })
+    expect(await db.paymentRecord.count()).toBe(2)
+  })
+
+  it('reports a missing rate for manual and bulk renewals without charging that subscription', async () => {
+    await create()
+    await create('b')
+    await db.subscription.update({ where: { id: 'a' }, data: { currency: 'EUR' } })
+    const failed = await renew()
+    expect(failed.statusCode).toBe(422)
+    expect(failed.json().error.code).toBe('exchange_rate_unavailable')
+    expect(failed.json().error.message).toContain('汇率')
+    const en = await app.inject({ method: 'POST', url: '/subscriptions/a/renew', payload: {},
+      headers: { 'accept-language': 'en-US' } })
+    expect(en.statusCode).toBe(422)
+    expect(en.json().error.message).toMatch(/exchange rate/i)
+    const response = (await batch({ ids: ['a', 'b'] })).json().data
+    expect(response).toMatchObject({ successCount: 1, failureCount: 1, failures: [{ id: 'a' }] })
+    expect(JSON.stringify(response.failures)).toContain('汇率')
+    expect(await db.paymentRecord.findMany()).toMatchObject([{ subscriptionId: 'b' }])
+    expect((await db.subscription.findUniqueOrThrow({ where: { id: 'a' } })).nextRenewalDate).toEqual(due)
+  })
+
+  it('keeps an unpriced subscription readable and repairable in its original currency', async () => {
+    await create()
+    await db.subscription.update({ where: { id: 'a' }, data: { currency: 'EUR' } })
+    const read = () => app.inject({ method: 'GET', url: '/subscriptions/a' })
+    const detail = await read()
+    expect(detail.statusCode).toBe(200)
+    expect(detail.json().data.remainingValueCurrency).toBe('EUR')
+    const edit = await app.inject({ method: 'PATCH', url: '/subscriptions/a', payload: { currency: 'USD' } })
+    expect(edit.statusCode).toBe(200)
+    expect((await read()).json().data.remainingValueCurrency).toBe('USD')
+    expect(await service.autoRenewDueSubscriptions(now)).toBe(1)
+  })
+
+  it('does not commit negative rates or an overflowing converted amount', async () => {
+    await create()
+    await db.subscription.update({ where: { id: 'a' }, data: { currency: 'EUR' } })
+    for (const EUR of [-1, Number.MIN_VALUE, NaN, Infinity]) {
+      const snapshot = { baseCurrency: 'USD', rates: { USD: 1, EUR } }
+      ensureExchangeRates.mockResolvedValue(snapshot)
+      expect(await service.autoRenewDueSubscriptions(now)).toBe(0)
+      expect((await renew()).statusCode).toBe(422)
+    }
+    expect(await db.paymentRecord.count()).toBe(0)
+    expect((await db.subscription.findUniqueOrThrow({ where: { id: 'a' } })).nextRenewalDate).toEqual(due)
+  })
+
   it('looks past a page of unrepresentable periods without raising the 100-row limit', async () => {
     const row = await create('bad-0')
     await db.subscription.update({ where: { id: row.id }, data: { billingIntervalCount: 10000, billingIntervalUnit: 'year' } })
@@ -142,7 +208,7 @@ describe('renewal interleavings with a real SQLite transaction', () => {
   })
 
   it('rejects a stale tab and allows another explicitly requested period after refreshing', async () => {
-    const original = await create()
+    const original = await create('a', due, 'CAD')
     const expected = version(original)
     expect((await renew('a', { expected })).statusCode).toBe(200)
     const stale = await renew('a', { expected })
@@ -176,7 +242,7 @@ describe('renewal interleavings with a real SQLite transaction', () => {
   })
 
   it('pins legacy batch requests at selection time, before waiting for earlier rows', async () => {
-    await create()
+    await create('a', due, 'CAD')
     await create('b')
     ensureExchangeRates.mockImplementationOnce(async () => {
       await service.renewSubscription('b')
@@ -222,7 +288,7 @@ describe('renewal interleavings with a real SQLite transaction', () => {
   })
 
   it('rejects a second manual renewal of the same snapshot without recording another payment', async () => {
-    await create()
+    await create('a', due, 'CAD')
     ensureExchangeRates.mockImplementationOnce(async () => {
       expect((await renew()).statusCode).toBe(200)
       return rates
@@ -237,7 +303,7 @@ describe('renewal interleavings with a real SQLite transaction', () => {
   })
 
   it('skips a changed auto-renewal and continues with the other subscription', async () => {
-    await create()
+    await create('a', due, 'CAD')
     await create('b')
     ensureExchangeRates.mockImplementationOnce(async () => {
       await db.subscription.update({ where: { id: 'a' }, data: { status: 'cancelled' } })
@@ -250,7 +316,7 @@ describe('renewal interleavings with a real SQLite transaction', () => {
   })
 
   it('does not roll a manual renewal back to an old due date during automatic catch-up', async () => {
-    await create()
+    await create('a', due, 'CAD')
     ensureExchangeRates.mockImplementationOnce(async () => {
       await service.renewSubscription('a')
       return rates
@@ -260,7 +326,7 @@ describe('renewal interleavings with a real SQLite transaction', () => {
   })
 
   it('keeps concurrent amount, currency and schedule edits even if the timestamp is unchanged', async () => {
-    const row = await create()
+    const row = await create('a', due, 'CAD')
     ensureExchangeRates.mockImplementationOnce(async () => {
       await db.subscription.update({ where: { id: 'a' }, data: {
         amount: 30, currency: 'CNY', autoRenew: false, updatedAt: row.updatedAt

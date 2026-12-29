@@ -340,6 +340,7 @@ import SubscriptionDetailDrawer from '@/components/SubscriptionDetailDrawer.vue'
 import SubscriptionPaymentRecordsDrawer from '@/components/SubscriptionPaymentRecordsDrawer.vue'
 import type { PaymentRecord, Subscription, SubscriptionDetail, Tag } from '@/types/api'
 import { resolveLogoUrl } from '@/utils/logo'
+import { isRecordCurrency } from '@/utils/currency'
 import { getStoredToken } from '@/utils/auth-storage'
 import { createSingleFlight } from '@/utils/single-flight'
 import { batchRenewalInput, createRenewalGuard, renewalVersion } from '@/utils/subscription-renewal'
@@ -875,7 +876,7 @@ watch(
   snapshotQueryData,
   (value) => {
     if (!value) return
-    currencies.value = Array.from(new Set([value.baseCurrency, ...Object.keys(value.rates)])).sort()
+    currencies.value = Array.from(new Set([value.baseCurrency, ...Object.keys(value.rates)])).filter(isRecordCurrency).sort()
   },
   { immediate: true }
 )
@@ -1057,13 +1058,14 @@ function ensureBatchSelection() {
   return true
 }
 
-function summarizeBatchResult(label: string, result: { successCount: number; failureCount: number }) {
+function summarizeBatchResult(label: string, result: { successCount: number; failureCount: number }, reasons: string[] = []) {
   if (result.failureCount === 0) {
     message.success(t('subscriptions.messages.batchActionSuccess', { label, count: result.successCount }))
     return
   }
 
-  message.warning(t('subscriptions.messages.batchActionPartial', { label, success: result.successCount, failure: result.failureCount }))
+  const summary = t('subscriptions.messages.batchActionPartial', { label, success: result.successCount, failure: result.failureCount })
+  message.warning([summary, ...new Set(reasons)].join(' '))
 }
 
 async function refreshOpenDetailIfNeeded(ids: string[]) {
@@ -1112,7 +1114,7 @@ async function runBatchRenew() {
           selectedSubscriptionIds.value, payload.ids.filter(id => !failed.has(id))
         )
       }
-      summarizeBatchResult(t('subscriptions.actions.batchRenew'), result)
+      summarizeBatchResult(t('subscriptions.actions.batchRenew'), result, result.failures.map(item => item.message))
     })
   } finally {
     batchRenewing.value = false
