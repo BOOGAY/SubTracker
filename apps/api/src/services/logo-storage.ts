@@ -18,7 +18,7 @@ export function createLogoStorage(dir: string) {
       if (!url?.startsWith(prefix)) return ignore
       const filename = url.slice(prefix.length)
       const id = key(filename)
-      if (!filename || filename.includes('/') || filename.includes('\\') || pending.has(id)) return null
+      if (!filename || filename.includes('\0') || filename.includes('/') || filename.includes('\\') || pending.has(id)) return null
       references.set(id, (references.get(id) ?? 0) + 1)
       const release = () => {
         const remaining = (references.get(id) ?? 1) - 1
@@ -30,7 +30,8 @@ export function createLogoStorage(dir: string) {
         if (info.isFile() && info.size) return release
       } catch (error) {
         release()
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'ENOENT' || code === 'ENAMETOOLONG') return null
         throw error
       }
       release()

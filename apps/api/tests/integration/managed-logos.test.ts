@@ -55,6 +55,16 @@ afterAll(async () => {
 })
 
 describe('local logo references with isolated files and SQLite', () => {
+  it.each(['bad\0.png', 'a'.repeat(256)])('rejects an invalid local filename without persisting a row (%#)', async name => {
+    const response = await create(url(name))
+    expect(response.statusCode).toBe(409)
+    expect(response.json().error.code).toBe('logo_unavailable')
+    expect(await db.subscription.count()).toBe(0)
+    const release = storage.beginDeletion(name)
+    expect(release).toBeTypeOf('function')
+    release?.()
+  })
+
   it('rejects a removed choice from a stale library without creating the subscription', async () => {
     await file('removed.png')
     expect((await rows()).map(item => item.filename)).toContain('removed.png')
