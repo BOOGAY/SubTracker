@@ -39,11 +39,11 @@ curl -fsSL https://raw.githubusercontent.com/Smile-QWQ/SubTracker/main/scripts/i
 
 ### Run locally
 
+For a new workspace with the default development database, run these commands from the repository root. For custom settings, see the manual steps below.
+
 ```bash
-npm install
-npm run prisma:generate
-npm run prisma:push
-npm run prisma:seed
+npm ci
+npm run setup:local
 npm run dev
 ```
 
@@ -113,6 +113,8 @@ JSON prices can use formats such as `12,99 €`, `1.234,56 EUR` and `USD 1,234.5
 
 Estimates add prorated costs before rounding totals to cents. Warnings start at 80%. Spending above the limit counts as over budget. Zero disables a monthly or yearly limit. For tags, leave the limit blank to omit it. An explicit zero tag limit flags any spending and returns `ratio: null` because a percentage is undefined. Historical payments are unchanged.
 
+The tag budget editor sends `expectedTagBudgetState` with `PATCH /api/v1/settings`. It records the original base currency, budgets, and tag IDs and names. If another window changes them or disables tag budgets, the API rejects the whole patch with HTTP 409. The dialog keeps your draft. Note your edits, reopen the dialog and check the saved values before resubmitting. Older clients that omit the snapshot still replace the full budget map. Upgrade the web and API services together.
+
 ## Calendar, reports and exchange rates
 
 Update the web and API services together. In `GET /api/v1/calendar/events`, each event keeps its original `amount` and `currency`. The API returns `baseCurrency`, `rateIsStale`, and a nullable `convertedAmount`. A null value means no usable quote is available. Older web builds expect a number. The current calendar hides incomplete day and month totals and marks retained quotes. Refresh rates in Settings when the provider recovers.
@@ -153,16 +155,23 @@ After `npm run prisma:generate` and `npm run build -w packages/shared`, run `npm
 ### 1. Install dependencies
 
 ```bash
-npm install
+npm ci
+npm run build -w packages/shared
 ```
 
 ### 2. Copy the API environment template
 
+Copy the template only if `apps/api/.env` is absent. Check both your shell and the file for an existing `DATABASE_URL` before running database commands.
+
 ```bash
-cp apps/api/.env.example apps/api/.env
+node -e "const fs=require('node:fs'); fs.copyFileSync('apps/api/.env.example','apps/api/.env',fs.constants.COPYFILE_EXCL)"
 ```
 
 ### 3. Initialize the database
+
+The default `file:./dev.db` resolves to `apps/api/prisma/dev.db`. Let `npm run setup:local` create its own database. It prepares the environment file, builds the shared package and generates Prisma Client. It initializes a temporary database and publishes it with a hard link. Existing files are never replaced. Use manual setup for custom configurations, an existing empty file or a filesystem without hard link support.
+
+Use the following manual steps for a new development database. On Windows, create an empty file first if the target is missing. For an existing database, back it up and check schema changes first. The seed skips all defaults if it finds settings, subscriptions, tags, exchange rate snapshots or delivery history. If manual setup stops after schema sync, verify the target and retry `npm run prisma:seed` separately.
 
 ```bash
 npm run prisma:generate

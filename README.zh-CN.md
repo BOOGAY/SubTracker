@@ -58,6 +58,8 @@ JSON 支持 `12,99 €`、`1.234,56 EUR` 和 `USD 1,234.56` 等格式。单个�
 
 统计会先按周期折算并累加，再把各项合计四舍五入到分。预警从 80% 开始，已用金额超过限额时显示超支。月预算和年预算填 0 表示停用。标签预算留空表示不设限额，明确填 0 表示有支出就超支，此时没有可计算的使用率，接口返回 `ratio: null`。这些计算不会改写历史付款记录。
 
+标签预算编辑器会随 `PATCH /api/v1/settings` 提交打开窗口时的 `expectedTagBudgetState`，包含本位币、原预算和标签 ID 与名称。保存前若其他窗口更改了这些内容或停用了标签预算，API 会返回 409，整笔修改都不会写入。草稿仍在原窗口内，记下改动后关闭并重开，再对照最新值保存。未提交原状态的旧客户端仍会整体替换预算，需配套升级网页和 API 才能使用冲突保护。
+
 ## 日历、统计和汇率
 
 请同步更新前端和 API。日历接口 `GET /api/v1/calendar/events` 保留每笔原始金额 `amount` 和币种 `currency`，并返回本位币 `baseCurrency`、是否沿用旧报价 `rateIsStale` 和换算金额 `convertedAmount`。缺少可用汇率时换算金额为 `null`，旧版前端只接受数字。新版日历会隐藏受影响的日合计和月合计，并提示沿用的旧报价。汇率服务恢复后，可到系统设置中刷新汇率。
@@ -102,11 +104,11 @@ curl -fsSL https://raw.githubusercontent.com/Smile-QWQ/SubTracker/main/scripts/i
 
 ### 本地开发
 
+首次使用默认开发库时，在项目根目录运行以下命令。已有环境配置或自定义数据库请看下方的手动步骤。
+
 ```bash
-npm install
-npm run prisma:generate
-npm run prisma:push
-npm run prisma:seed
+npm ci
+npm run setup:local
 npm run dev
 ```
 
@@ -120,21 +122,28 @@ npm run dev
 - 用户名：`admin`
 - 密码：`admin`
 
-## 本地开发
+## 手动配置本地开发环境
 
 ### 1. 安装依赖
 
 ```bash
-npm install
+npm ci
+npm run build -w packages/shared
 ```
 
 ### 2. 复制环境变量
 
+仅在没有 `apps/api/.env` 时复制模板。运行数据库命令前，确认当前终端与配置文件里的 `DATABASE_URL` 指向预期的开发库。
+
 ```bash
-cp apps/api/.env.example apps/api/.env
+node -e "const fs=require('node:fs'); fs.copyFileSync('apps/api/.env.example','apps/api/.env',fs.constants.COPYFILE_EXCL)"
 ```
 
 ### 3. 初始化数据库
+
+默认的 `file:./dev.db` 对应 `apps/api/prisma/dev.db`。使用快捷命令 `npm run setup:local` 时请让它自行建库。它会准备环境文件、构建共享包并生成 Prisma 客户端，先完成临时库的结构和数据初始化，再用硬链接创建正式文件。已有数据库不会被覆盖。遇到自定义配置、已有空文件或不支持硬链接的文件系统时，请手动配置。
+
+以下手动步骤用于新开发库。Windows 上若文件不存在，请先在目标位置创建空文件。已有数据库请先备份并核查结构变更。`prisma:seed` 检测到已有设置、订阅、标签、汇率快照或投递记录时会跳过整批默认值。如果手动同步结构成功后初始化意外中断，可在确认目标库后单独重试该命令。
 
 ```bash
 npm run prisma:generate
