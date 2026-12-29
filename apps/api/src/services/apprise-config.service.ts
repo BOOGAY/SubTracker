@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import {
   AppriseConfigSchema,
   type AppriseConfigInput,
@@ -31,6 +32,11 @@ export function normalizeAppriseTarget(target: AppriseTargetInput): AppriseTarge
 
 export function normalizeAppriseTargets(targets: AppriseTargetInput[]) {
   return targets.map((target) => normalizeAppriseTarget(target))
+}
+
+export function sameAppriseDestination(a: AppriseConfigInput, b: AppriseConfigInput) {
+  return a.apiBaseUrl === b.apiBaseUrl && a.key === b.key && a.ignoreSsl === b.ignoreSsl &&
+    isDeepStrictEqual(a.targets, b.targets)
 }
 
 export function hasAppriseTargets(config: Pick<AppriseConfigInput, 'targets'>) {

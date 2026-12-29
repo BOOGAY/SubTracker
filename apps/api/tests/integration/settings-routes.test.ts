@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const store = new Map<string, unknown>()
 
-const prismaMock = vi.hoisted(() => ({}))
+const prismaMock = vi.hoisted(() => ({
+  $transaction: (run: (tx: object) => Promise<unknown>) => run({})
+}))
 const syncAppriseConfigMock = vi.hoisted(() => vi.fn())
 
 vi.mock('../../src/db', () => ({

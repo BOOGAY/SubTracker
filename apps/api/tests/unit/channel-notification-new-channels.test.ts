@@ -129,6 +129,7 @@ vi.mock('nodemailer', () => ({
 vi.mock('../../src/services/settings.service', () => ({
   getAppTimezone: channelState.getAppTimezoneMock,
   getNotificationChannelSettings: channelState.getNotificationChannelSettingsMock,
+  getSavedAppriseSettings: channelState.getNotificationChannelSettingsMock,
   getResolvedAppLocale: channelState.getResolvedAppLocaleMock,
   getSetting: channelState.getSettingMock,
   setSetting: channelState.setSettingMock

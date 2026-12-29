@@ -1,4 +1,5 @@
 import { FastifyInstance } from 'fastify'
+import { prisma } from '../db'
 import {
   AppriseConfigSchema,
   resolveNotificationTemplateConfig,
@@ -6,7 +7,8 @@ import {
   DEFAULT_OVERDUE_REMINDER_RULES,
   SettingsSchema,
   getMessage,
-  type AppLocale
+  type AppLocale,
+  type SettingsInput
 } from '@subtracker/shared'
 import { sendError, sendOk } from '../http'
 import { detectRequestLocale } from '../i18n'
@@ -26,9 +28,11 @@ import {
   buildSuccessfulAppriseSyncState,
   hasEnabledAppriseTargets,
   normalizeAppriseTargets,
+  sameAppriseDestination,
   withAppriseSyncState
 } from '../services/apprise-config.service'
 import { syncAppriseConfig } from '../services/apprise-notification.service'
+import { queueSavedApprise } from '../services/apprise-queue'
 import { createSubtrackerBackupArchive } from '../services/subtracker-backup.service'
 
 function hasDirectForgotPasswordChannelEnabled(settings: {
@@ -320,6 +324,114 @@ function normalizeReminderSettingsPayload(
   }
 }
 
+function prepareSettingsPatch(data: Partial<SettingsInput>, currentSettings: SettingsInput, locale: AppLocale) {
+  const normalizedReminderSettings = normalizeReminderSettingsPayload(data, currentSettings, locale)
+  const nextSettings = {
+    ...currentSettings,
+    ...data,
+    ...normalizedReminderSettings,
+    emailProvider: data.emailProvider ?? currentSettings.emailProvider,
+    smtpConfig: data.smtpConfig ? { ...currentSettings.smtpConfig, ...data.smtpConfig } : currentSettings.smtpConfig,
+    resendConfig: data.resendConfig ? { ...currentSettings.resendConfig, ...data.resendConfig } : currentSettings.resendConfig,
+    pushplusConfig: data.pushplusConfig ? { ...currentSettings.pushplusConfig, ...data.pushplusConfig } : currentSettings.pushplusConfig,
+    telegramConfig: data.telegramConfig
+      ? { ...currentSettings.telegramConfig, ...data.telegramConfig }
+      : currentSettings.telegramConfig,
+    serverchanNotificationsEnabled: data.serverchanNotificationsEnabled ?? currentSettings.serverchanNotificationsEnabled,
+    gotifyNotificationsEnabled: data.gotifyNotificationsEnabled ?? currentSettings.gotifyNotificationsEnabled,
+    barkNotificationsEnabled: data.barkNotificationsEnabled ?? currentSettings.barkNotificationsEnabled,
+    notifyxNotificationsEnabled: data.notifyxNotificationsEnabled ?? currentSettings.notifyxNotificationsEnabled,
+    appriseNotificationsEnabled: data.appriseNotificationsEnabled ?? currentSettings.appriseNotificationsEnabled,
+    serverchanConfig: data.serverchanConfig
+      ? { ...currentSettings.serverchanConfig, ...data.serverchanConfig }
+      : currentSettings.serverchanConfig,
+    gotifyConfig: data.gotifyConfig ? { ...currentSettings.gotifyConfig, ...data.gotifyConfig } : currentSettings.gotifyConfig,
+    barkConfig: data.barkConfig ? { ...currentSettings.barkConfig, ...data.barkConfig } : currentSettings.barkConfig,
+    notifyxConfig: data.notifyxConfig
+      ? { ...currentSettings.notifyxConfig, ...data.notifyxConfig }
+      : currentSettings.notifyxConfig,
+    appriseConfig: normalizeAppriseConfigPayload(currentSettings.appriseConfig, data.appriseConfig),
+    notificationTemplateConfig: data.notificationTemplateConfig
+      ? resolveNotificationTemplateConfig({
+          ...currentSettings.notificationTemplateConfig,
+          ...data.notificationTemplateConfig,
+          text: {
+            ...currentSettings.notificationTemplateConfig.text,
+            ...data.notificationTemplateConfig.text
+          },
+          markdown: {
+            ...currentSettings.notificationTemplateConfig.markdown,
+            ...data.notificationTemplateConfig.markdown
+          },
+          html: {
+            ...currentSettings.notificationTemplateConfig.html,
+            ...data.notificationTemplateConfig.html
+          }
+        }, locale)
+      : currentSettings.notificationTemplateConfig,
+    aiConfig: data.aiConfig
+      ? {
+          ...currentSettings.aiConfig,
+          ...data.aiConfig,
+          capabilities: {
+            ...currentSettings.aiConfig.capabilities,
+            ...data.aiConfig.capabilities
+          }
+        }
+      : currentSettings.aiConfig
+  }
+  validateSettingsPayload(nextSettings, locale)
+  const hasRecoveryChannel = hasDirectForgotPasswordChannelEnabled(nextSettings)
+  if (data.forgotPasswordEnabled && !hasRecoveryChannel) {
+    throw new Error('api.errors.auth.forgotPasswordChannelRequired')
+  }
+
+  // Only write requested fields and their derivatives. Do not revive stale
+  // recovery flags when re-enabling the first channel.
+  const updates = new Map<string, unknown>()
+  for (const key of Object.keys(data) as Array<keyof SettingsInput>) {
+    if (data[key] !== undefined) updates.set(key, nextSettings[key])
+  }
+  if (hasRecoveryChannel !== hasDirectForgotPasswordChannelEnabled(currentSettings)) {
+    updates.set('forgotPasswordEnabled', hasRecoveryChannel && nextSettings.forgotPasswordEnabled)
+  }
+  if (data.defaultAdvanceReminderRules !== undefined || data.defaultNotifyDays !== undefined || data.notifyOnDueDay !== undefined) {
+    updates.set('defaultAdvanceReminderRules', nextSettings.defaultAdvanceReminderRules)
+    updates.set('defaultNotifyDays', nextSettings.defaultNotifyDays)
+    updates.set('notifyOnDueDay', nextSettings.notifyOnDueDay)
+  }
+  if (data.defaultOverdueReminderRules !== undefined || data.overdueReminderDays !== undefined) {
+    updates.set('defaultOverdueReminderRules', nextSettings.defaultOverdueReminderRules)
+    updates.set('overdueReminderDays', nextSettings.overdueReminderDays)
+  }
+
+  const appriseTouched = data.appriseNotificationsEnabled !== undefined || data.appriseConfig !== undefined
+  if (appriseTouched) {
+    updates.set('appriseConfig', withAppriseSyncState(nextSettings.appriseConfig, buildIdleAppriseSyncState()))
+  }
+  return { updates, appriseTouched }
+}
+
+async function syncSavedApprise(config: SettingsInput['appriseConfig'], locale: AppLocale) {
+  // Transaction callbacks may resume out of commit order. Check the actual
+  // destination at both ends of the network operation, outside the write lock.
+  const saved = await getAppSettings()
+  if (!saved.appriseNotificationsEnabled || !sameAppriseDestination(saved.appriseConfig, config)) return
+  let state
+  try {
+    await syncAppriseConfig(config, { locale })
+    state = buildSuccessfulAppriseSyncState()
+  } catch (error) {
+    state = buildFailedAppriseSyncState(error)
+  }
+  await prisma.$transaction(async tx => {
+    const current = await getAppSettings(tx)
+    if (current.appriseNotificationsEnabled && sameAppriseDestination(current.appriseConfig, config)) {
+      await setSetting('appriseConfig', withAppriseSyncState(config, state), tx)
+    }
+  })
+}
+
 export async function settingsRoutes(app: FastifyInstance) {
   app.get('/settings/export/backup', async (_request, reply) => {
     const archive = await createSubtrackerBackupArchive()
@@ -349,141 +461,33 @@ export async function settingsRoutes(app: FastifyInstance) {
       })
     }
 
-    const currentSettings = await getAppSettings()
-    let normalizedReminderSettings: ReturnType<typeof normalizeReminderSettingsPayload>
-
-    try {
-      normalizedReminderSettings = normalizeReminderSettingsPayload(parsed.data, currentSettings, locale)
-    } catch (error) {
-      return sendError(reply, 422, 'validation_error', error instanceof Error ? error.message : 'api.errors.validation.invalidReminderRules', undefined, {
-        locale
-      })
-    }
-
-    const nextSettings = {
-      ...currentSettings,
-      ...parsed.data,
-      ...normalizedReminderSettings,
-      emailProvider: parsed.data.emailProvider ?? currentSettings.emailProvider,
-      smtpConfig: parsed.data.smtpConfig ? { ...currentSettings.smtpConfig, ...parsed.data.smtpConfig } : currentSettings.smtpConfig,
-      resendConfig: parsed.data.resendConfig ? { ...currentSettings.resendConfig, ...parsed.data.resendConfig } : currentSettings.resendConfig,
-      pushplusConfig: parsed.data.pushplusConfig ? { ...currentSettings.pushplusConfig, ...parsed.data.pushplusConfig } : currentSettings.pushplusConfig,
-      telegramConfig: parsed.data.telegramConfig
-        ? { ...currentSettings.telegramConfig, ...parsed.data.telegramConfig }
-        : currentSettings.telegramConfig,
-      serverchanNotificationsEnabled: parsed.data.serverchanNotificationsEnabled ?? currentSettings.serverchanNotificationsEnabled,
-      gotifyNotificationsEnabled: parsed.data.gotifyNotificationsEnabled ?? currentSettings.gotifyNotificationsEnabled,
-      barkNotificationsEnabled: parsed.data.barkNotificationsEnabled ?? currentSettings.barkNotificationsEnabled,
-      notifyxNotificationsEnabled: parsed.data.notifyxNotificationsEnabled ?? currentSettings.notifyxNotificationsEnabled,
-      appriseNotificationsEnabled: parsed.data.appriseNotificationsEnabled ?? currentSettings.appriseNotificationsEnabled,
-      serverchanConfig: parsed.data.serverchanConfig
-        ? { ...currentSettings.serverchanConfig, ...parsed.data.serverchanConfig }
-        : currentSettings.serverchanConfig,
-      gotifyConfig: parsed.data.gotifyConfig ? { ...currentSettings.gotifyConfig, ...parsed.data.gotifyConfig } : currentSettings.gotifyConfig,
-      barkConfig: parsed.data.barkConfig ? { ...currentSettings.barkConfig, ...parsed.data.barkConfig } : currentSettings.barkConfig,
-      notifyxConfig: parsed.data.notifyxConfig
-        ? { ...currentSettings.notifyxConfig, ...parsed.data.notifyxConfig }
-        : currentSettings.notifyxConfig,
-      appriseConfig: normalizeAppriseConfigPayload(currentSettings.appriseConfig, parsed.data.appriseConfig),
-      notificationTemplateConfig: parsed.data.notificationTemplateConfig
-        ? resolveNotificationTemplateConfig({
-            ...currentSettings.notificationTemplateConfig,
-            ...parsed.data.notificationTemplateConfig,
-            text: {
-              ...currentSettings.notificationTemplateConfig.text,
-              ...parsed.data.notificationTemplateConfig.text
-            },
-            markdown: {
-              ...currentSettings.notificationTemplateConfig.markdown,
-              ...parsed.data.notificationTemplateConfig.markdown
-            },
-            html: {
-              ...currentSettings.notificationTemplateConfig.html,
-              ...parsed.data.notificationTemplateConfig.html
-            }
-          }, locale)
-        : currentSettings.notificationTemplateConfig,
-      aiConfig: parsed.data.aiConfig
-        ? {
-            ...currentSettings.aiConfig,
-            ...parsed.data.aiConfig,
-            capabilities: {
-              ...currentSettings.aiConfig.capabilities,
-              ...parsed.data.aiConfig.capabilities
-            }
-          }
-        : currentSettings.aiConfig
-    }
-
-    try {
-      validateSettingsPayload(nextSettings, locale)
-    } catch (error) {
-      return sendError(reply, 422, 'validation_error', error instanceof Error ? error.message : 'api.errors.validation.invalidSettingsPayload', undefined, {
-        locale
-      })
-    }
-
-    if (
-      parsed.data.forgotPasswordEnabled === true &&
-      !hasDirectForgotPasswordChannelEnabled(nextSettings)
-    ) {
-      return sendError(reply, 422, 'validation_error', 'api.errors.auth.forgotPasswordChannelRequired', undefined, {
-        locale
-      })
-    }
-
-    if (!hasDirectForgotPasswordChannelEnabled(nextSettings)) {
-      nextSettings.forgotPasswordEnabled = false
-    }
-
-    const settingsToPersist: Array<[string, unknown]> = Object.entries(parsed.data).filter(([, value]) => value !== undefined)
-    const reminderRelatedKeys = new Set([
-      'defaultNotifyDays',
-      'notifyOnDueDay',
-      'overdueReminderDays',
-      'defaultAdvanceReminderRules',
-      'defaultOverdueReminderRules'
-    ])
-    const appriseRelatedKeys = new Set(['appriseConfig'])
-
-    const filteredEntries = settingsToPersist
-      .filter(([key]) => !reminderRelatedKeys.has(key) && !appriseRelatedKeys.has(key))
-      .map(([key, value]) =>
-        key === 'notificationTemplateConfig'
-          ? [key, nextSettings.notificationTemplateConfig] as const
-          : [key, value] as const
-      )
-    filteredEntries.push(
-      ['forgotPasswordEnabled', nextSettings.forgotPasswordEnabled],
-      ['defaultAdvanceReminderRules', normalizedReminderSettings.defaultAdvanceReminderRules],
-      ['defaultOverdueReminderRules', normalizedReminderSettings.defaultOverdueReminderRules],
-      ['defaultNotifyDays', normalizedReminderSettings.defaultNotifyDays],
-      ['notifyOnDueDay', normalizedReminderSettings.notifyOnDueDay],
-      ['overdueReminderDays', normalizedReminderSettings.overdueReminderDays]
-    )
-
-    await Promise.all(filteredEntries.map(([key, value]) => setSetting(key, value)))
-
-    const appriseTouched = parsed.data.appriseNotificationsEnabled !== undefined || parsed.data.appriseConfig !== undefined
-    if (appriseTouched) {
-      let persistedAppriseConfig = nextSettings.appriseConfig
-
-      if (!nextSettings.appriseNotificationsEnabled) {
-        persistedAppriseConfig = withAppriseSyncState(nextSettings.appriseConfig, buildIdleAppriseSyncState())
-      } else {
-        try {
-          await syncAppriseConfig(nextSettings.appriseConfig, { locale })
-          persistedAppriseConfig = withAppriseSyncState(nextSettings.appriseConfig, buildSuccessfulAppriseSyncState())
-        } catch (error) {
-          persistedAppriseConfig = withAppriseSyncState(nextSettings.appriseConfig, buildFailedAppriseSyncState(error))
-        }
+    const result = await prisma.$transaction(async tx => {
+      const currentSettings = await getAppSettings(tx)
+      let patch
+      try {
+        patch = prepareSettingsPatch(parsed.data, currentSettings, locale)
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : 'api.errors.validation.invalidSettingsPayload' } as const
       }
+      for (const [key, value] of patch.updates) {
+        await setSetting(key, value, tx)
+      }
+      return { settings: await getAppSettings(tx), appriseTouched: patch.appriseTouched } as const
+    })
 
-      nextSettings.appriseConfig = persistedAppriseConfig
-      await setSetting('appriseConfig', persistedAppriseConfig)
+    if (result.error !== undefined) {
+      return sendError(reply, 422, 'validation_error', result.error, undefined, { locale })
     }
-
-    const settings = await getAppSettings()
-    return sendOk(reply, settings)
+    if (result.appriseTouched && result.settings.appriseNotificationsEnabled) {
+      try {
+        await queueSavedApprise(() => syncSavedApprise(result.settings.appriseConfig, locale))
+      } catch {
+        // The settings already committed. An idle status forces a fresh sync
+        // before delivery. Never log provider details or connection strings.
+        request.log.warn('Could not confirm the Apprise sync status after saving settings')
+      }
+      return sendOk(reply, await getAppSettings())
+    }
+    return sendOk(reply, result.settings)
   })
 }

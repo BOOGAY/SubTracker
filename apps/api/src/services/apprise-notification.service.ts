@@ -10,8 +10,11 @@ import {
   APPRISE_ENABLED_TARGET_TAG,
   buildAppriseConfigText,
   getAppriseTargetInternalTag,
-  hasAppriseTargets
+  hasAppriseTargets,
+  sameAppriseDestination
 } from './apprise-config.service'
+import { queueSavedApprise } from './apprise-queue'
+import { getSavedAppriseSettings } from './settings.service'
 import type { DirectNotificationMessage } from './notification-presentation.service'
 
 type AppriseRequestOptions = {
@@ -199,7 +202,9 @@ async function notifyAppriseKey(
   })
 
   if (response.status === 204 && options.allowResync !== false && !options.keyOverride) {
+    await requireSavedDestination(config, options.locale)
     await syncAppriseConfig(config, { locale: options.locale })
+    await requireSavedDestination(config, options.locale)
     return notifyAppriseKey(message, config, {
       ...options,
       allowResync: false
@@ -213,6 +218,15 @@ async function notifyAppriseKey(
   }
 }
 
+async function requireSavedDestination(config: AppriseConfigInput, locale: AppLocale) {
+  const saved = await getSavedAppriseSettings()
+  if (!saved.appriseNotificationsEnabled || !sameAppriseDestination(saved.appriseConfig, config)) {
+    // Never redirect an older message to the new recipients or restore the old ones.
+    throw new Error(getMessage(locale, 'api.errors.notifications.appriseDisabledOrIncomplete'))
+  }
+  return saved.appriseConfig
+}
+
 export async function sendAppriseWithConfig(
   message: DirectNotificationMessage,
   config: AppriseConfigInput,
@@ -224,18 +238,21 @@ export async function sendAppriseWithConfig(
   } = {}
 ) {
   const locale = options.locale ?? DEFAULT_APP_LOCALE
-  if (options.syncBeforeSend) {
-    await syncAppriseConfig(config, {
+  const deliver = async () => {
+    const current = options.keyOverride ? null : await requireSavedDestination(config, locale)
+    // A queued settings save may have completed after the caller took its snapshot.
+    if (current ? current.lastSyncStatus !== 'synced' : options.syncBeforeSend) {
+      await syncAppriseConfig(config, { locale, keyOverride: options.keyOverride })
+      if (!options.keyOverride) await requireSavedDestination(config, locale)
+    }
+    await notifyAppriseKey(message, config, {
       locale,
-      keyOverride: options.keyOverride
+      targetId: options.targetId,
+      keyOverride: options.keyOverride,
+      allowResync: !options.keyOverride
     })
   }
 
-  await notifyAppriseKey(message, config, {
-    locale,
-    targetId: options.targetId,
-    keyOverride: options.keyOverride,
-    allowResync: !options.keyOverride
-  })
+  return options.keyOverride ? deliver() : queueSavedApprise(deliver)
 }
 

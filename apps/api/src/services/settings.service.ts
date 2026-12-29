@@ -273,6 +273,18 @@ export async function getDefaultAdvanceReminderRulesSetting() {
   )
 }
 
+export async function getSavedAppriseSettings() {
+  const rows = await prisma.setting.findMany({
+    where: { key: { in: ['appriseNotificationsEnabled', 'appriseConfig'] } },
+    select: { key: true, valueJson: true }
+  })
+  const values = new Map(rows.map(row => [row.key, row.valueJson]))
+  return {
+    appriseNotificationsEnabled: values.get('appriseNotificationsEnabled') === true,
+    appriseConfig: AppriseConfigSchema.parse(values.get('appriseConfig') ?? DEFAULT_APPRISE_CONFIG)
+  }
+}
+
 export async function getNotificationChannelSettings() {
   const [
     emailNotificationsEnabled,
