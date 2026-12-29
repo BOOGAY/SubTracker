@@ -40,17 +40,12 @@ export interface SettingsPageForm {
 
 // The recovery switch is saved separately. Channel drafts only become
 // available to password recovery once their own save succeeds.
-export function hasSavedRecoveryChannel(saved?: Settings) {
-  return Boolean(saved && (
-    saved.emailNotificationsEnabled ||
-    saved.pushplusNotificationsEnabled ||
-    saved.telegramNotificationsEnabled ||
-    saved.serverchanNotificationsEnabled ||
-    saved.gotifyNotificationsEnabled ||
-    saved.barkNotificationsEnabled ||
-    saved.notifyxNotificationsEnabled ||
-    (saved.appriseNotificationsEnabled && saved.appriseConfig.targets.some(target => target.enabled))
-  ))
+const directChannels = ['email', 'pushplus', 'telegram', 'serverchan', 'gotify', 'bark', 'notifyx', 'apprise'] as const
+
+export function savedRecoveryChannels(saved?: Settings) {
+  if (!saved) return []
+  return directChannels.filter(channel => saved[`${channel}NotificationsEnabled`] &&
+    (channel !== 'apprise' || saved.appriseConfig.targets.some(target => target.enabled)))
 }
 
 export function basicSettingsPatch(form: SettingsPageForm) {
@@ -65,6 +60,81 @@ export function basicSettingsPatch(form: SettingsPageForm) {
     enableTagBudgets: form.enableTagBudgets,
     defaultOverdueReminderRules: form.defaultOverdueReminderRules
   } satisfies Partial<Settings>
+}
+
+// These forms contain plain JSON settings. The submitted snapshot records
+// only fields that this save owns, before any server-side normalization.
+export function captureSubmittedFields<T extends object>(form: T, patch: Partial<T>) {
+  const submitted: Partial<T> = {}
+  for (const key of Object.keys(patch) as (keyof T)[]) {
+    const value = form[key]
+    submitted[key] = value && typeof value === 'object' ? JSON.parse(JSON.stringify(value)) : value
+  }
+  return submitted
+}
+
+function sameField(value: unknown, baseline: unknown) {
+  return Object.is(value, baseline) || (
+    value !== null && typeof value === 'object' && JSON.stringify(value) === JSON.stringify(baseline)
+  )
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+// Take server updates for untouched fields. A response may normalize a
+// submitted field only if the user hasn't edited it again in the meantime.
+export function mergeSavedFields<T extends object>(form: T, incoming: T, previous?: T, submitted?: Partial<T>) {
+  for (const key of Object.keys(incoming) as (keyof T)[]) {
+    const source = submitted && Object.prototype.hasOwnProperty.call(submitted, key) ? submitted : previous
+    const current = form[key]
+    const next = incoming[key]
+    if (sameField(current, next)) continue
+    const baseline = source?.[key]
+    if (!source || sameField(current, baseline)) {
+      form[key] = next
+    } else if (isRecord(current) && isRecord(next) && isRecord(baseline)) {
+      // A draft topic must not pin an old token or the last sync result.
+      // Arrays are edited as a unit; indices are not stable identifiers.
+      mergeSavedFields(current, next, baseline)
+    }
+  }
+}
+
+// An address and the credentials sent to it must come from one edit.
+// On a divergent background update use the saved connection as a unit.
+export function reloadConflictingConnection<T extends object>(
+  form: T, incoming: T, previous: T | undefined, keys: readonly (keyof T)[]
+) {
+  if (!previous) return false
+  const differs = (a: T, b: T) => keys.some(key => !sameField(a[key], b[key]))
+  if (!differs(form, previous) || !differs(incoming, previous) || !differs(form, incoming)) return false
+  for (const key of keys) form[key] = incoming[key]
+  return true
+}
+
+export function mergeSettingsForForm(
+  form: SettingsPageForm, saved: Settings, previous?: Settings, submitted?: Partial<SettingsPageForm>
+) {
+  const next = cloneSettingsForForm(saved)
+  type Connection = 'smtpConfig' | 'resendConfig' | 'gotifyConfig' | 'barkConfig' |
+    'telegramConfig' | 'appriseConfig' | 'aiConfig'
+  const conflict = <K extends Connection>(key: K, keys: (keyof SettingsPageForm[K])[]) =>
+    reloadConflictingConnection(form[key], next[key], submitted?.[key] ?? previous?.[key], keys)
+  const updated = [
+    conflict('smtpConfig', ['host', 'port', 'secure', 'username', 'password', 'from']),
+    conflict('resendConfig', ['apiBaseUrl', 'apiKey', 'from']),
+    conflict('gotifyConfig', ['url', 'token', 'ignoreSsl']),
+    conflict('barkConfig', ['serverUrl', 'deviceKey']),
+    conflict('telegramConfig', ['botToken', 'chatId']),
+    conflict('appriseConfig', ['apiBaseUrl', 'key', 'ignoreSsl', 'targets']),
+    conflict('aiConfig', ['baseUrl', 'apiKey', 'providerPreset', 'providerName', 'model', 'capabilities'])
+  ]
+  // The template draft lives in the modal. The parent always holds the
+  // latest saved value, including the second of two queued submissions.
+  mergeSavedFields(form, next, previous, { ...submitted, notificationTemplateConfig: form.notificationTemplateConfig })
+  return updated.some(Boolean)
 }
 
 export function cloneSettingsForForm(settings: Settings): SettingsPageForm {

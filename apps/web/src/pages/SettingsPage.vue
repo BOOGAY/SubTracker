@@ -680,6 +680,9 @@
                 </div>
               </div>
             </div>
+            <div v-if="forgotPasswordToggleUnlocked" class="card-muted recovery-channels">
+              {{ t('settings.helps.savedRecoveryChannels', { channels: recoveryChannels.join(listSeparator) }) }}
+            </div>
             <n-space class="settings-actions" style="margin-top: 12px">
               <n-button type="primary" :loading="savingCredentials" :disabled="savingCredentials" @click="submitCredentialsChange">
                 {{ t('common.actions.update') }}
@@ -842,7 +845,10 @@ import { useAuthStore } from '@/stores/auth'
 import { getStoredToken, isRememberedSession } from '@/utils/auth-storage'
 import { buildCurrencyOptions, isRecordCurrency } from '@/utils/currency'
 import { conversionRate, swapCurrencyPair } from '@/utils/currency-converter'
-import { basicSettingsPatch, cloneSettingsForForm, hasSavedRecoveryChannel, type SettingsPageForm } from '@/utils/settings-form'
+import {
+  basicSettingsPatch, captureSubmittedFields,
+  mergeSavedFields, mergeSettingsForForm, reloadConflictingConnection, savedRecoveryChannels, type SettingsPageForm
+} from '@/utils/settings-form'
 import { buildTimeZoneOptions, formatDateTimeInTimezone } from '@/utils/timezone'
 import { useLocalizedMessage } from '@/utils/localized-message'
 import type {
@@ -1064,7 +1070,9 @@ const emailProviderOptions = computed(() => [
   { label: t('settings.options.emailProvider.smtp'), value: 'smtp' },
   { label: t('settings.options.emailProvider.resend'), value: 'resend' }
 ] satisfies Array<{ label: string; value: 'smtp' | 'resend' }>)
-const forgotPasswordToggleUnlocked = computed(() => hasSavedRecoveryChannel(settingsQueryData.value))
+const recoveryChannels = computed(() => savedRecoveryChannels(settingsQueryData.value)
+  .map(channel => t(`settings.channels.${channel}`)))
+const forgotPasswordToggleUnlocked = computed(() => recoveryChannels.value.length > 0)
 const appriseTargetCount = computed(() => settingsForm.appriseConfig.targets.length)
 const appriseEnabledTargetCount = computed(() => settingsForm.appriseConfig.targets.filter((target) => target.enabled).length)
 const appriseSyncStatusText = computed(() => t(`settings.apprise.syncStatus.${settingsForm.appriseConfig.lastSyncStatus}`))
@@ -1357,44 +1365,92 @@ function validateAiSettings(action: 'save' | 'connection-test' | 'vision-test') 
   return false
 }
 
-watch(
-  settingsQueryData,
-  (settings) => {
-    if (!settings) return
-    Object.assign(settingsForm, cloneSettingsForForm(settings))
-    aiPromptInput.value = settings.aiConfig.promptTemplate.trim() || getDefaultAiPromptByLocale()
-    dashboardSummaryPromptInput.value = settings.aiConfig.dashboardSummaryPromptTemplate.trim() || getDefaultAiSummaryPromptByLocale()
-    credentialsForm.oldUsername = authStore.username
-    credentialsForm.newUsername = authStore.username
-    targetCurrency.value = settings.baseCurrency
-  },
-  { immediate: true }
-)
+// A background refresh or another section's PATCH returns all settings.
+// Keep server snapshots separate from the live, editable form.
+let previousSettings: Settings | undefined
+let previousWebhook: NotificationWebhookSettings | undefined
+let failedChannelSwitches: Partial<SettingsPageForm> | undefined
 
-watch(
-  webhookQueryData,
-  (value) => {
-    if (!value) return
-    Object.assign(webhookForm, value)
-  },
-  { immediate: true }
-)
+watch(getDefaultAiPromptByLocale, (next, prior) => {
+  if (!previousSettings?.aiConfig.promptTemplate.trim() && aiPromptInput.value === prior) aiPromptInput.value = next
+})
+watch(getDefaultAiSummaryPromptByLocale, (next, prior) => {
+  if (!previousSettings?.aiConfig.dashboardSummaryPromptTemplate.trim() && dashboardSummaryPromptInput.value === prior) {
+    dashboardSummaryPromptInput.value = next
+  }
+})
+
+function displayedPrompts(config: Settings['aiConfig']) {
+  return {
+    prompt: config.promptTemplate.trim() || getDefaultAiPromptByLocale(),
+    summary: config.dashboardSummaryPromptTemplate.trim() || getDefaultAiSummaryPromptByLocale()
+  }
+}
+
+function applySettings(settings: Settings, submitted?: Partial<SettingsPageForm>, prompts?: ReturnType<typeof displayedPrompts>) {
+  const previous = previousSettings
+  const baseline = prompts ?? (previous && displayedPrompts(previous.aiConfig))
+  const incoming = displayedPrompts(settings.aiConfig)
+  if (!baseline || aiPromptInput.value === baseline.prompt) aiPromptInput.value = incoming.prompt
+  if (!baseline || dashboardSummaryPromptInput.value === baseline.summary) dashboardSummaryPromptInput.value = incoming.summary
+  if (!previous || targetCurrency.value === previous.baseCurrency) targetCurrency.value = settings.baseCurrency
+  const owned = failedChannelSwitches ? { ...failedChannelSwitches, ...submitted } : submitted
+  failedChannelSwitches = undefined
+  if (mergeSettingsForForm(settingsForm, settings, previous, owned)) {
+    message.warning(t('settings.messages.connectionReloaded'))
+  }
+  previousSettings = settings
+}
+
+function applyWebhook(value: NotificationWebhookSettings, submitted?: Partial<NotificationWebhookSettings>) {
+  if (!submitted && reloadConflictingConnection(webhookForm, value, previousWebhook,
+    ['url', 'headers', 'ignoreSsl', 'requestMethod', 'payloadTemplate'])) {
+    message.warning(t('settings.messages.connectionReloaded'))
+  }
+  mergeSavedFields(webhookForm, value, previousWebhook, submitted)
+  previousWebhook = value
+}
+
+watch(settingsQueryData, settings => {
+  if (settings) applySettings(settings)
+}, { immediate: true })
+
+watch(webhookQueryData, value => {
+  if (value) applyWebhook(value)
+}, { immediate: true })
+
+watch(() => authStore.username, (username, previous) => {
+  if (previous === undefined || credentialsForm.oldUsername === previous) credentialsForm.oldUsername = username
+  if (previous === undefined || credentialsForm.newUsername === previous) credentialsForm.newUsername = username
+}, { immediate: true })
 
 async function saveSettingsPatch(patch: Partial<Settings>) {
   if (!settingsQueryData.value) {
     message.error(t('settings.messages.loadSettingsFailed'))
     return
   }
+  const submitted = captureSubmittedFields(settingsForm, patch)
+  const prompts = patch.aiConfig
+    ? { prompt: aiPromptInput.value, summary: dashboardSummaryPromptInput.value }
+    : undefined
   const finishWrite = beginSettingsWrite()
   try {
     const result = await api.updateSettings(patch)
+    applySettings(result, submitted, prompts)
     await cacheSavedSettings(queryClient, result)
-    Object.assign(settingsForm, cloneSettingsForForm(result))
     return result
   } catch (error) {
     message.error(error instanceof Error ? error.message : t('common.errors.requestFailed'))
-    // A lost acknowledgement may still have changed recovery access.
-    if (authStore.token && authStore.token === getStoredToken()) await reloadSettings()
+    // Channel switches affect password recovery. Reflect the saved state
+    // even on an unchanged reread, without erasing unrelated text drafts.
+    if (authStore.token && authStore.token === getStoredToken()) {
+      failedChannelSwitches = {
+        ...failedChannelSwitches,
+        ...Object.fromEntries(Object.entries(submitted).filter(([key]) => key.endsWith('NotificationsEnabled')))
+      }
+      const refreshed = await reloadSettings()
+      if (refreshed.isSuccess && failedChannelSwitches) applySettings(refreshed.data)
+    }
   } finally {
     finishWrite()
   }
@@ -1420,7 +1476,6 @@ async function saveBasicSettings() {
     const result = await saveSettingsPatch(basicSettingsPatch(settingsForm))
     if (!result) return
     message.success(t('settings.messages.basicSaved'))
-    targetCurrency.value = settingsForm.baseCurrency.toUpperCase()
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: SETTINGS_QUERY_KEY }),
       refreshConvertedAmounts()
@@ -1591,8 +1646,6 @@ async function saveAiSettings() {
       }
     })
     if (!result) return
-    aiPromptInput.value = result.aiConfig.promptTemplate.trim() || getDefaultAiPromptByLocale()
-    dashboardSummaryPromptInput.value = result.aiConfig.dashboardSummaryPromptTemplate.trim() || getDefaultAiSummaryPromptByLocale()
     message.success(result.aiConfig.enabled ? t('settings.messages.aiSaved') : t('settings.messages.aiDisabled'))
   } finally {
     savingAiSettings.value = false
@@ -1811,13 +1864,13 @@ function handleAppriseTargetsSave(targets: AppriseTarget[]) {
   showAppriseTargetsModal.value = false
 }
 
-async function handleNotificationTemplatesSave(config: NotificationTemplateConfig) {
+async function handleNotificationTemplatesSave(config: NotificationTemplateConfig, onSaved: () => void) {
   try {
     const result = await saveSettingsPatch({
       notificationTemplateConfig: config
     })
     if (!result) return
-    showNotificationTemplatesModal.value = false
+    onSaved()
     message.success(t('settings.messages.notificationTemplatesSaved'))
   } catch (error) {
     message.error(error instanceof Error ? error.message : t('settings.messages.notificationTemplatesSaveFailed'))
@@ -1883,6 +1936,10 @@ function downloadBlob(blob: Blob, filename: string) {
 
 function refreshAppQueries(restoredSettings: boolean) {
   if (authStore.token && authStore.token === getStoredToken()) {
+    if (restoredSettings) {
+      previousSettings = undefined
+      previousWebhook = undefined
+    }
     void resetBackupQueries(queryClient, restoredSettings)
   }
 }
@@ -1902,6 +1959,7 @@ function handleSubtrackerBackupImported(result: { mode: 'replace' | 'append'; re
 async function saveWebhook() {
   if (!webhookQueryData.value || savingWebhookSettings.value) return
   if (!validateWebhookSettings('save')) return
+  const submitted = { ...webhookForm }
   savingWebhookSettings.value = true
   const finishWrite = beginSettingsWrite()
   try {
@@ -1914,7 +1972,7 @@ async function saveWebhook() {
       ignoreSsl: webhookForm.ignoreSsl
     })
     await queryClient.cancelQueries({ queryKey: NOTIFICATION_WEBHOOK_QUERY_KEY })
-    Object.assign(webhookForm, saved)
+    applyWebhook(saved, submitted)
     queryClient.setQueryData(NOTIFICATION_WEBHOOK_QUERY_KEY, saved)
     message.success(saved.enabled ? t('settings.messages.webhookSaved') : t('settings.messages.webhookDisabled'))
   } catch (error) {

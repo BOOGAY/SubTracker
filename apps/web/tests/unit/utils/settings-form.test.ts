@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_RESEND_API_URL, createEmptyNotificationTemplateConfig } from '@subtracker/shared'
-import { basicSettingsPatch, cloneSettingsForForm, hasSavedRecoveryChannel } from '@/utils/settings-form'
+import {
+  basicSettingsPatch, captureSubmittedFields, cloneSettingsForForm, mergeSavedFields, mergeSettingsForForm,
+  reloadConflictingConnection, savedRecoveryChannels
+} from '@/utils/settings-form'
 import type { Settings } from '@/types/api'
 
 function settingsFixture(): Settings {
@@ -131,21 +134,21 @@ describe('saved recovery settings', () => {
     const saved = noChannels()
     const draft = cloneSettingsForForm(saved)
     draft[key] = true
-    expect(hasSavedRecoveryChannel(saved)).toBe(false)
+    expect(savedRecoveryChannels(saved)).toEqual([])
     saved[key] = true
     draft[key] = false
-    expect(hasSavedRecoveryChannel(saved)).toBe(true)
+    expect(savedRecoveryChannels(saved)).toEqual([key.replace('NotificationsEnabled', '')])
   })
 
   it('requires an active Apprise target and the saved channel', () => {
     const saved = noChannels()
-    expect(hasSavedRecoveryChannel()).toBe(false)
-    expect(hasSavedRecoveryChannel(saved)).toBe(false)
+    expect(savedRecoveryChannels()).toEqual([])
+    expect(savedRecoveryChannels(saved)).toEqual([])
     saved.appriseNotificationsEnabled = true
     saved.appriseConfig.targets[0].enabled = false
-    expect(hasSavedRecoveryChannel(saved)).toBe(false)
+    expect(savedRecoveryChannels(saved)).toEqual([])
     saved.appriseConfig.targets[0].enabled = true
-    expect(hasSavedRecoveryChannel(saved)).toBe(true)
+    expect(savedRecoveryChannels(saved)).toEqual(['apprise'])
   })
 
   it('only submits fields owned by the basic settings form', () => {
@@ -161,6 +164,170 @@ describe('saved recovery settings', () => {
     })
     expect(patch).not.toHaveProperty('forgotPasswordEnabled')
     expect(patch).not.toHaveProperty('tagBudgets')
+  })
+})
+
+describe('editing alongside settings updates', () => {
+  it('applies fresh untouched fields without losing unrelated drafts or resetting an open editor', () => {
+    const before = settingsFixture()
+    const form = cloneSettingsForForm(before)
+    const targets = form.appriseConfig.targets
+    const templates = form.notificationTemplateConfig
+    form.pushplusConfig.topic = 'draft'
+    form.aiConfig.model = 'draft model'
+    form.monthlyBudgetBase = 200
+    const submitted = captureSubmittedFields(form, basicSettingsPatch(form))
+    const incoming = settingsFixture()
+    incoming.monthlyBudgetBase = 200
+    incoming.forgotPasswordEnabled = true
+    incoming.telegramNotificationsEnabled = false
+    mergeSavedFields(form, cloneSettingsForForm(incoming), before, submitted)
+    expect(form.pushplusConfig.topic).toBe('draft')
+    expect(form.aiConfig.model).toBe('draft model')
+    expect(form.appriseConfig.targets).toBe(targets)
+    expect(form.notificationTemplateConfig).toBe(templates)
+    expect(form.forgotPasswordEnabled).toBe(true)
+    expect(form.telegramNotificationsEnabled).toBe(false)
+    expect(form.monthlyBudgetBase).toBe(200)
+  })
+
+  it('takes normalization unless the submitted value was edited again, including a revert', () => {
+    const before = settingsFixture()
+    const form = cloneSettingsForForm(before)
+    form.baseCurrency = 'usd'
+    form.monthlyBudgetBase = 200
+    form.aiConfig.model = 'submitted'
+    const submitted = captureSubmittedFields(form, { ...basicSettingsPatch(form), aiConfig: form.aiConfig })
+    form.aiConfig.model = 'new draft'
+    form.monthlyBudgetBase = before.monthlyBudgetBase
+    const incoming = settingsFixture()
+    incoming.baseCurrency = 'USD'
+    incoming.monthlyBudgetBase = 200
+    incoming.aiConfig.model = 'submitted'
+    mergeSavedFields(form, cloneSettingsForForm(incoming), before, submitted)
+    expect(form.baseCurrency).toBe('USD')
+    expect(form.monthlyBudgetBase).toBe(100)
+    expect(form.aiConfig.model).toBe('new draft')
+    expect(submitted.aiConfig?.model).toBe('submitted')
+    mergeSavedFields(form, cloneSettingsForForm(incoming), incoming)
+    expect(form.monthlyBudgetBase).toBe(100)
+    expect(form.aiConfig.model).toBe('new draft')
+  })
+
+  it('accepts the entire next snapshot on restore and never aliases cached objects', () => {
+    const form = cloneSettingsForForm(settingsFixture())
+    form.monthlyBudgetBase = 0
+    form.aiConfig.model = 'discard'
+    const next = settingsFixture()
+    mergeSavedFields(form, cloneSettingsForForm(next))
+    expect(form).toEqual(next)
+    form.aiConfig.model = 'another edit'
+    expect(next.aiConfig.model).toBe('gpt')
+  })
+
+  it('does not overwrite a refreshed token or freeze sync metadata behind another field', () => {
+    const previous = settingsFixture()
+    const form = cloneSettingsForForm(previous)
+    form.pushplusConfig.topic = 'draft'
+    form.appriseConfig.apiBaseUrl = 'https://example.invalid/draft'
+    const next = settingsFixture()
+    next.pushplusConfig.token = 'new token'
+    next.appriseConfig.lastSyncStatus = 'failed'
+    next.appriseConfig.lastSyncError = 'unavailable'
+    mergeSavedFields(form, cloneSettingsForForm(next), previous)
+    expect(form.pushplusConfig).toMatchObject({ topic: 'draft', token: 'new token' })
+    expect(form.appriseConfig).toMatchObject({
+      apiBaseUrl: 'https://example.invalid/draft', lastSyncStatus: 'failed', lastSyncError: 'unavailable'
+    })
+    expect(previous.pushplusConfig.token).toBe('token')
+  })
+
+  it('keeps a connection together when another editor changes credentials', () => {
+    const previous = settingsFixture()
+    const form = cloneSettingsForForm(previous)
+    form.gotifyConfig.url = 'https://example.invalid/local'
+    form.smtpConfig.password = 'local'
+    form.barkConfig.deviceKey = 'edited'
+    form.aiConfig.timeoutMs = 45000
+    const next = settingsFixture()
+    next.gotifyConfig.token = 'refreshed'
+    next.smtpConfig.host = 'changed.example.invalid'
+    next.aiConfig.apiKey = 'updated'
+    expect(mergeSettingsForForm(form, next, previous)).toBe(true)
+    expect(form.gotifyConfig).toEqual(next.gotifyConfig)
+    expect(form.smtpConfig).toEqual(next.smtpConfig)
+    expect(form.barkConfig.deviceKey).toBe('edited')
+    expect(form.aiConfig.timeoutMs).toBe(45000)
+    expect(form.aiConfig.apiKey).toBe('updated')
+    expect(mergeSettingsForForm(form, next, next)).toBe(false)
+  })
+
+  it('uses the model and capabilities that belong to the refreshed provider', () => {
+    const before = settingsFixture()
+    const form = cloneSettingsForForm(before)
+    form.aiConfig.model = 'draft model'
+    form.aiConfig.capabilities.vision = false
+    const next = settingsFixture()
+    next.aiConfig.baseUrl = 'https://example.invalid/provider'
+    next.aiConfig.model = 'provider model'
+    expect(mergeSettingsForForm(form, next, before)).toBe(true)
+    expect(form.aiConfig).toEqual(next.aiConfig)
+  })
+
+  it('does not keep a different sender address after an account switch', () => {
+    const before = settingsFixture()
+    const form = cloneSettingsForForm(before)
+    form.smtpConfig.from = 'local@example.invalid'
+    form.resendConfig.from = 'local@example.invalid'
+    const next = settingsFixture()
+    next.smtpConfig.username = 'new account'
+    next.resendConfig.apiKey = 'updated key'
+    expect(mergeSettingsForForm(form, next, before)).toBe(true)
+    expect(form.smtpConfig.from).toBe(next.smtpConfig.from)
+    expect(form.resendConfig.from).toBe(next.resendConfig.from)
+  })
+
+  it('does not send a new local target to another Apprise server returned by a slow save', () => {
+    const before = settingsFixture()
+    const form = cloneSettingsForForm(before)
+    const submitted = captureSubmittedFields(form, { appriseConfig: form.appriseConfig })
+    form.appriseConfig.targets[0].url = 'https://example.invalid/local-draft'
+    const server = settingsFixture()
+    server.appriseConfig.apiBaseUrl = 'https://example.invalid/second'
+    server.appriseConfig.key = 'other key'
+    expect(mergeSettingsForForm(form, server, before, submitted)).toBe(true)
+    expect(form.appriseConfig).toEqual(server.appriseConfig)
+    expect(form.appriseConfig.targets).not.toBe(server.appriseConfig.targets)
+  })
+
+  it('does not combine a webhook URL draft with newly received headers', () => {
+    const before = { url: 'a', headers: 'old' }
+    const form = { ...before, url: 'b' }
+    const after = { ...before, headers: 'new' }
+    expect(reloadConflictingConnection(form, after, before, ['url', 'headers'])).toBe(true)
+    expect(form).toEqual(after)
+  })
+
+  it('publishes the last template response when both saves began from the same parent value', () => {
+    const previous = settingsFixture()
+    const form = cloneSettingsForForm(previous)
+    const first = settingsFixture()
+    const next = settingsFixture()
+    first.notificationTemplateConfig.markdown.singleReminder.titleTemplate = 'first'
+    next.notificationTemplateConfig.markdown.singleReminder.titleTemplate = 'second'
+    const submitted = captureSubmittedFields(form, { notificationTemplateConfig: first.notificationTemplateConfig })
+    mergeSettingsForForm(form, first, previous, submitted)
+    mergeSettingsForForm(form, next, first, submitted)
+    expect(form.notificationTemplateConfig).toEqual(next.notificationTemplateConfig)
+  })
+
+  it('preserves a webhook draft while accepting normalized headers', () => {
+    const previous = { url: '', headers: 'default', enabled: false }
+    const form = { url: 'a', headers: '', enabled: true }
+    const submitted = captureSubmittedFields(form, form)
+    form.url = 'b'
+    mergeSavedFields(form, { ...previous, url: 'a', enabled: true }, previous, submitted)
+    expect(form).toEqual({ url: 'b', headers: 'default', enabled: true })
   })
 })
 

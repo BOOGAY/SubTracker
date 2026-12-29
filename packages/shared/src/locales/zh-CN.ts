@@ -278,6 +278,7 @@ export default {
         '统一管理邮箱、PushPlus、Telegram、Server 酱、Gotify、Bark、NotifyX、Apprise 与 Webhook。每个渠道都可以单独保存并单独测试。',
       aiSettings: 'AI 能力总开关控制识别与连接测试；AI 总结可单独开启或关闭。',
       forgotPasswordChannelRequired: '请先启用并保存至少一个直达通知渠道',
+      savedRecoveryChannels: '验证码使用已保存的 {channels} 配置。修改渠道后请单独保存。',
       structuredOutput:
         '开启后会优先使用厂商支持的结构化 JSON 输出；若不支持，系统会自动降级为普通 JSON 提示词模式。',
       backup:
@@ -474,6 +475,7 @@ export default {
       ratesRefreshed: '汇率已刷新',
       ratesRetained: '汇率刷新失败，继续使用上次有效汇率。',
       credentialsUpdated: '登录凭据已更新',
+      connectionReloaded: '连接配置有冲突。为避免地址和凭据混用，已重新载入该连接的已保存配置。请核对后再编辑。',
       forgotPasswordEnabled: '找回密码已开启',
       forgotPasswordDisabled: '找回密码已关闭',
       forgotPasswordSaveFailed: '找回密码设置保存失败',

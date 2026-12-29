@@ -278,6 +278,7 @@ export default {
         'Manage Email, PushPlus, Telegram, ServerChan, Gotify, Bark, NotifyX, Apprise, and Webhook in one place. Save and test each channel independently.',
       aiSettings: 'The main AI switch controls recognition and connection tests. AI summaries can be turned on or off separately.',
       forgotPasswordChannelRequired: 'Enable and save at least one direct notification channel first',
+      savedRecoveryChannels: 'Reset codes use the saved settings for {channels}. Save channel changes separately.',
       structuredOutput:
         'When enabled, the system prefers vendor-supported structured JSON output. If unsupported, it automatically falls back to prompt-based JSON output.',
       backup: 'Backup and restore via ZIP, including subscriptions, tags, payment records, ordering, settings, and local logos.',
@@ -473,6 +474,7 @@ export default {
       ratesRefreshed: 'Exchange rates updated',
       ratesRetained: 'Could not refresh exchange rates. The last valid rates are still in use.',
       credentialsUpdated: 'Credentials updated',
+      connectionReloaded: 'Conflicting changes detected. The saved connection was reloaded to keep its address and credentials together. Review it before editing again.',
       forgotPasswordEnabled: 'Password reset via notifications enabled',
       forgotPasswordDisabled: 'Password reset via notifications disabled',
       forgotPasswordSaveFailed: 'Failed to save forgot password settings',

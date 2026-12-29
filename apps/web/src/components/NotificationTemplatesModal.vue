@@ -145,7 +145,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
-  save: [config: NotificationTemplateConfig]
+  save: [config: NotificationTemplateConfig, onSaved: () => void]
 }>()
 
 const { width } = useWindowSize()
@@ -362,12 +362,12 @@ const htmlPreview = computed(() =>
 )
 
 watch(
-  () => [props.show, props.config, getAppLocale()] as const,
+  [() => props.show, getAppLocale],
   ([show]) => {
     if (!show) return
     draftConfig.value = resolveNotificationTemplateConfig(props.config, getAppLocale())
   },
-  { deep: true, immediate: true }
+  { immediate: true }
 )
 
 function insertPlaceholder(token: string) {
@@ -379,12 +379,20 @@ function restoreCurrentEntryDefault() {
   Object.assign(currentEntry.value, getDefaultNotificationTemplate(activeGroup.value, activeScene.value, getAppLocale()))
 }
 
+let lastSave = 0
 function handleSave() {
+  const request = ++lastSave
+  const draft = draftConfig.value
+  const snapshot = JSON.stringify(draft)
   emit(
     'save',
-    compactNotificationTemplateConfig(
-      JSON.parse(JSON.stringify(draftConfig.value)) as NotificationTemplateConfig
-    ) as NotificationTemplateConfig
+    compactNotificationTemplateConfig(JSON.parse(snapshot) as NotificationTemplateConfig) as NotificationTemplateConfig,
+    () => {
+      // A late acknowledgement must not dismiss newer edits or a new dialog.
+      if (request === lastSave && props.show && draft === draftConfig.value && snapshot === JSON.stringify(draft)) {
+        emit('close')
+      }
+    }
   )
 }
 
