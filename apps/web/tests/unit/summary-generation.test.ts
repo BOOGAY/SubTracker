@@ -22,12 +22,12 @@ const ready = { ...idle, status: 'success', needsGeneration: false }
 const busy = { ...idle, status: 'generating', canGenerate: false, needsGeneration: false }
 const failed = { ...idle, status: 'failed', errorMessage: 'Failed' }
 
-async function withSummary(run: (data: ReturnType<typeof useDashboardSummary>) => Promise<void>) {
+async function withSummary(run: (data: ReturnType<typeof useDashboardSummary>) => Promise<void>, visible = ref(true)) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   let data!: ReturnType<typeof useDashboardSummary>
   const wrapper = mount({
     setup() {
-      data = useDashboardSummary(ref(true), ref(false))
+      data = useDashboardSummary(visible, ref(false))
       return () => null
     }
   }, { global: { plugins: [[VueQueryPlugin, { queryClient: client }]] } })
@@ -92,11 +92,72 @@ describe('dashboard summary generation', () => {
     })
   })
 
+  it.each([true, false])('rearms only after a fresh snapshot following success (hidden: %s)', hidden => {
+    const visible = ref(true)
+    let finish!: (value: typeof ready) => void
+    post.mockReturnValueOnce(new Promise(resolve => { finish = resolve })).mockResolvedValue(ready)
+    return withSummary(async data => {
+      await vi.waitFor(() => expect(post).toHaveBeenCalledOnce())
+      visible.value = !hidden
+      await flushPromises()
+      finish(ready)
+      await vi.waitFor(() => expect(data.generatingSummary.value).toBe(false))
+      visible.value = true
+      await data.dashboardAiSummaryQuery.refetch()
+      await flushPromises()
+      expect(post).toHaveBeenCalledOnce()
+      read.mockResolvedValue(ready)
+      await data.dashboardAiSummaryQuery.refetch()
+      await flushPromises()
+      read.mockResolvedValue({ ...ready, isStale: true, needsGeneration: true })
+      await data.dashboardAiSummaryQuery.refetch()
+      await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+      await data.dashboardAiSummaryQuery.refetch()
+      await flushPromises()
+      expect(post).toHaveBeenCalledTimes(2)
+    }, visible)
+  })
+
+  it('updates once when a hidden success is stale before the card reopens', () => {
+    const visible = ref(true)
+    let finish!: (value: typeof ready) => void
+    post.mockReturnValueOnce(new Promise(resolve => { finish = resolve })).mockResolvedValue(ready)
+    return withSummary(async data => {
+      await vi.waitFor(() => expect(post).toHaveBeenCalledOnce())
+      visible.value = false
+      await flushPromises()
+      read.mockResolvedValue({ ...ready, isStale: true, needsGeneration: true })
+      finish(ready)
+      await vi.waitFor(() => expect(data.generatingSummary.value).toBe(false))
+      expect(post).toHaveBeenCalledOnce()
+      expect(message.success).not.toHaveBeenCalled()
+      visible.value = true
+      await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(2))
+      await data.dashboardAiSummaryQuery.refetch()
+      await flushPromises()
+      expect(post).toHaveBeenCalledTimes(2)
+    }, visible)
+  })
+
   it('does not retry after a failed progress read', () => {
     read.mockResolvedValueOnce(idle).mockRejectedValue(new Error('offline'))
     return withSummary(async data => {
       await vi.waitFor(() => expect(data.dashboardAiSummaryQuery.isError.value).toBe(true))
       expect(data.canGenerate.value).toBe(false)
+      expect(post).toHaveBeenCalledOnce()
+    })
+  })
+
+  it.each([true, false])('leaves cached failures to manual retry (already fresh: %s)', initiallyFresh => {
+    if (initiallyFresh) read.mockResolvedValueOnce(ready)
+    read.mockResolvedValue(failed)
+    post.mockResolvedValue(failed)
+    return withSummary(async data => {
+      await vi.waitFor(() => expect(data.canGenerate.value).toBe(true))
+      await data.dashboardAiSummaryQuery.refetch()
+      await flushPromises()
+      expect(post).not.toHaveBeenCalled()
+      await data.regenerateSummary()
       expect(post).toHaveBeenCalledOnce()
     })
   })

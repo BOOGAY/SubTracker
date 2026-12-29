@@ -36,7 +36,7 @@ export function useDashboardSummary(visible: Ref<boolean>, overviewFetching: Ref
     dashboardAiSummary.value?.canGenerate && dashboardAiSummary.value.status !== 'generating'))
 
   type Attempt = 'initial' | 'retry'
-  let next: Attempt | 'warn' | null = 'initial'
+  let next: Attempt | 'hidden-success' | 'warn' | null = 'initial'
   let generation = 0
   onScopeDispose(() => { generation++ })
 
@@ -48,7 +48,11 @@ export function useDashboardSummary(visible: Ref<boolean>, overviewFetching: Ref
     try {
       const result = await api.generateDashboardAiSummary()
       await client.invalidateQueries({ queryKey: DASHBOARD_AI_SUMMARY_QUERY_KEY })
-      if (request !== generation || !visible.value) return
+      if (request !== generation) return
+      if (!visible.value) {
+        if (result.status === 'success') next = 'hidden-success'
+        return
+      }
       if (result.status === 'generating' || result.status === 'idle') {
         next = attempt === 'initial' ? 'retry' : 'warn'
       } else if (result.status === 'success') {
@@ -70,14 +74,23 @@ export function useDashboardSummary(visible: Ref<boolean>, overviewFetching: Ref
     next = 'initial'
   }, { flush: 'sync' })
   watch([canGenerate, dashboardAiSummary, locale], ([allowed, summary]) => {
-    if (!allowed || !next) return
-    if (next !== 'initial' && summary?.status === 'failed') {
-      next = null
+    if (!allowed) return
+    if (summary?.status === 'success' && !summary.needsGeneration) {
+      // A fresh read arms the next source change, regardless of which tab generated it.
+      next = 'initial'
       return
     }
-    if (!summary?.needsGeneration) {
-      // Another tab finished. A later source change is a new request.
-      if (summary?.status === 'success') next = 'initial'
+    if (summary?.status === 'failed') {
+      // The API keeps failures for the same source, including across page
+      // loads. Only a manual action or a new source should start another POST.
+      next = 'initial'
+      return
+    }
+    if (!next || !summary?.needsGeneration) return
+    if (next === 'hidden-success') {
+      // While hidden, the query was disabled and could miss the fresh
+      // snapshot. Require an explicitly stale result before issuing one POST.
+      if (summary.status === 'success' && summary.isStale) void generate('initial')
       return
     }
     if (next === 'warn') {
