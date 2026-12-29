@@ -1,4 +1,5 @@
 import type { Settings } from '@/types/api'
+import { normalizeAppTimezone } from '@/utils/timezone'
 
 export interface SettingsPageForm {
   baseCurrency: Settings['baseCurrency']
@@ -35,6 +36,35 @@ export interface SettingsPageForm {
   appriseConfig: Settings['appriseConfig']
   notificationTemplateConfig: Settings['notificationTemplateConfig']
   aiConfig: Settings['aiConfig']
+}
+
+// The recovery switch is saved separately. Channel drafts only become
+// available to password recovery once their own save succeeds.
+export function hasSavedRecoveryChannel(saved?: Settings) {
+  return Boolean(saved && (
+    saved.emailNotificationsEnabled ||
+    saved.pushplusNotificationsEnabled ||
+    saved.telegramNotificationsEnabled ||
+    saved.serverchanNotificationsEnabled ||
+    saved.gotifyNotificationsEnabled ||
+    saved.barkNotificationsEnabled ||
+    saved.notifyxNotificationsEnabled ||
+    (saved.appriseNotificationsEnabled && saved.appriseConfig.targets.some(target => target.enabled))
+  ))
+}
+
+export function basicSettingsPatch(form: SettingsPageForm) {
+  return {
+    baseCurrency: form.baseCurrency.toUpperCase(),
+    timezone: normalizeAppTimezone(form.timezone),
+    defaultAdvanceReminderRules: form.defaultAdvanceReminderRules,
+    rememberSessionDays: form.rememberSessionDays,
+    mergeMultiSubscriptionNotifications: form.mergeMultiSubscriptionNotifications,
+    monthlyBudgetBase: form.monthlyBudgetBase,
+    yearlyBudgetBase: form.yearlyBudgetBase,
+    enableTagBudgets: form.enableTagBudgets,
+    defaultOverdueReminderRules: form.defaultOverdueReminderRules
+  } satisfies Partial<Settings>
 }
 
 export function cloneSettingsForForm(settings: Settings): SettingsPageForm {

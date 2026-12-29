@@ -3,6 +3,7 @@ export default {
     actions: {
       save: 'Save',
       reload: 'Reload',
+      retry: 'Retry',
       refresh: 'Refresh',
       update: 'Update',
       test: 'Test',
@@ -276,7 +277,7 @@ export default {
       notificationSettings:
         'Manage Email, PushPlus, Telegram, ServerChan, Gotify, Bark, NotifyX, Apprise, and Webhook in one place. Save and test each channel independently.',
       aiSettings: 'The main AI switch controls recognition and connection tests. AI summaries can be turned on or off separately.',
-      forgotPasswordChannelRequired: 'Enable at least one direct notification channel first',
+      forgotPasswordChannelRequired: 'Enable and save at least one direct notification channel first',
       structuredOutput:
         'When enabled, the system prefers vendor-supported structured JSON output. If unsupported, it automatically falls back to prompt-based JSON output.',
       backup: 'Backup and restore via ZIP, including subscriptions, tags, payment records, ordering, settings, and local logos.',
@@ -438,6 +439,11 @@ export default {
     },
     messages: {
       basicSaved: 'General settings saved',
+      loadingSettings: 'Loading settings…',
+      readPaused: 'You are offline. Settings will reload when you reconnect.',
+      loadSettingsFailed: 'Saved settings could not be loaded. Retry to enable editing.',
+      loadingWebhook: 'Loading webhook settings…',
+      loadWebhookFailed: 'Webhook settings could not be loaded. Retry to enable editing.',
       basicSaveFailed: 'Failed to save general settings',
       emailSaved: 'Email settings saved',
       emailDisabled: 'Email disabled',

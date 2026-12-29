@@ -3,6 +3,7 @@ export default {
     actions: {
       save: '保存',
       reload: '重新加载',
+      retry: '重试',
       refresh: '刷新',
       update: '修改',
       test: '测试',
@@ -276,7 +277,7 @@ export default {
       notificationSettings:
         '统一管理邮箱、PushPlus、Telegram、Server 酱、Gotify、Bark、NotifyX、Apprise 与 Webhook。每个渠道都可以单独保存并单独测试。',
       aiSettings: 'AI 能力总开关控制识别与连接测试；AI 总结可单独开启或关闭。',
-      forgotPasswordChannelRequired: '需先启用至少一个直达通知渠道',
+      forgotPasswordChannelRequired: '请先启用并保存至少一个直达通知渠道',
       structuredOutput:
         '开启后会优先使用厂商支持的结构化 JSON 输出；若不支持，系统会自动降级为普通 JSON 提示词模式。',
       backup:
@@ -439,6 +440,11 @@ export default {
     },
     messages: {
       basicSaved: '基础设置已保存',
+      loadingSettings: '正在读取设置…',
+      readPaused: '网络已断开，恢复连接后将自动重新读取设置。',
+      loadSettingsFailed: '未能读取已保存的设置。重试成功后即可编辑。',
+      loadingWebhook: '正在读取 Webhook 设置…',
+      loadWebhookFailed: '未能读取 Webhook 设置。重试成功后即可编辑。',
       basicSaveFailed: '基础设置保存失败',
       emailSaved: '邮箱通知配置已保存',
       emailDisabled: '邮箱通知已关闭',

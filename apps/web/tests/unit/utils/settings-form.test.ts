@@ -1,118 +1,172 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_RESEND_API_URL, createEmptyNotificationTemplateConfig } from '@subtracker/shared'
-import { cloneSettingsForForm } from '@/utils/settings-form'
+import { basicSettingsPatch, cloneSettingsForForm, hasSavedRecoveryChannel } from '@/utils/settings-form'
 import type { Settings } from '@/types/api'
+
+function settingsFixture(): Settings {
+  return {
+    baseCurrency: 'CNY',
+    timezone: 'Asia/Shanghai',
+    defaultNotifyDays: 3,
+    defaultAdvanceReminderRules: '3&09:30;0&09:30;',
+    rememberSessionDays: 7,
+    forgotPasswordEnabled: false,
+    notifyOnDueDay: true,
+    mergeMultiSubscriptionNotifications: true,
+    monthlyBudgetBase: 100,
+    yearlyBudgetBase: 1000,
+    enableTagBudgets: true,
+    overdueReminderDays: [1, 2, 3],
+    defaultOverdueReminderRules: '1&09:30;2&09:30;',
+    tagBudgets: { video: 50 },
+    emailNotificationsEnabled: true,
+    emailProvider: 'smtp',
+    pushplusNotificationsEnabled: true,
+    telegramNotificationsEnabled: true,
+    serverchanNotificationsEnabled: true,
+    gotifyNotificationsEnabled: true,
+    barkNotificationsEnabled: true,
+    notifyxNotificationsEnabled: true,
+    appriseNotificationsEnabled: true,
+    smtpConfig: {
+      host: 'smtp.example.com',
+      port: 587,
+      secure: false,
+      username: 'user',
+      password: 'secret',
+      from: 'from@example.com',
+      to: 'to@example.com'
+    },
+    resendConfig: {
+      apiBaseUrl: DEFAULT_RESEND_API_URL,
+      apiKey: 're_key',
+      from: 'resend@example.com',
+      to: 'resend-to@example.com'
+    },
+    pushplusConfig: {
+      token: 'token',
+      topic: 'topic'
+    },
+    telegramConfig: {
+      botToken: 'bot',
+      chatId: 'chat'
+    },
+    serverchanConfig: {
+      sendkey: 'sctp123t'
+    },
+    gotifyConfig: {
+      url: 'https://gotify.example.com',
+      token: 'gotify-token',
+      ignoreSsl: true
+    },
+    barkConfig: {
+      serverUrl: 'https://api.day.app',
+      deviceKey: 'device-key',
+      isArchive: true
+    },
+    notifyxConfig: {
+      apiKey: 'notifyx-key',
+      team: 'team-id'
+    },
+    appriseConfig: {
+      apiBaseUrl: 'https://apprise.example.com',
+      key: 'subtracker',
+      ignoreSsl: true,
+      targets: [
+        {
+          id: 'target-1',
+          name: 'Primary',
+          url: 'mailto://demo:test@example.com',
+          enabled: true
+        }
+      ],
+      lastSyncStatus: 'synced',
+      lastSyncAt: '2026-05-28T09:00:00.000Z',
+      lastSyncError: null
+    },
+    notificationTemplateConfig: {
+      ...createEmptyNotificationTemplateConfig(),
+      markdown: {
+        ...createEmptyNotificationTemplateConfig().markdown,
+        singleReminder: {
+          titleTemplate: '## {{title}}',
+          bodyTemplate: '- **名称**：{{subscription.name}}'
+        }
+      }
+    },
+    aiConfig: {
+      enabled: true,
+      dashboardSummaryEnabled: true,
+      providerPreset: 'custom',
+      providerName: 'OpenAI',
+      baseUrl: 'https://example.com',
+      apiKey: 'key',
+      model: 'gpt',
+      timeoutMs: 30000,
+      promptTemplate: 'prompt',
+      dashboardSummaryPromptTemplate: 'summary prompt',
+      capabilities: {
+        vision: true,
+        structuredOutput: true
+      }
+    }
+  }
+}
+
+describe('saved recovery settings', () => {
+  const direct = [
+    'emailNotificationsEnabled', 'pushplusNotificationsEnabled', 'telegramNotificationsEnabled',
+    'serverchanNotificationsEnabled', 'gotifyNotificationsEnabled', 'barkNotificationsEnabled',
+    'notifyxNotificationsEnabled'
+  ] as const
+
+  function noChannels() {
+    const settings = settingsFixture()
+    for (const key of direct) settings[key] = false
+    settings.appriseNotificationsEnabled = false
+    return settings
+  }
+
+  it.each(direct)('requires a persisted %s rather than the draft switch', key => {
+    const saved = noChannels()
+    const draft = cloneSettingsForForm(saved)
+    draft[key] = true
+    expect(hasSavedRecoveryChannel(saved)).toBe(false)
+    saved[key] = true
+    draft[key] = false
+    expect(hasSavedRecoveryChannel(saved)).toBe(true)
+  })
+
+  it('requires an active Apprise target and the saved channel', () => {
+    const saved = noChannels()
+    expect(hasSavedRecoveryChannel()).toBe(false)
+    expect(hasSavedRecoveryChannel(saved)).toBe(false)
+    saved.appriseNotificationsEnabled = true
+    saved.appriseConfig.targets[0].enabled = false
+    expect(hasSavedRecoveryChannel(saved)).toBe(false)
+    saved.appriseConfig.targets[0].enabled = true
+    expect(hasSavedRecoveryChannel(saved)).toBe(true)
+  })
+
+  it('only submits fields owned by the basic settings form', () => {
+    const draft = cloneSettingsForForm(settingsFixture())
+    draft.baseCurrency = 'usd'
+    draft.monthlyBudgetBase = 0
+    draft.forgotPasswordEnabled = true
+    const patch = basicSettingsPatch(draft)
+    expect(patch).toEqual({
+      baseCurrency: 'USD', timezone: 'Asia/Shanghai', defaultAdvanceReminderRules: draft.defaultAdvanceReminderRules,
+      defaultOverdueReminderRules: draft.defaultOverdueReminderRules, rememberSessionDays: 7,
+      mergeMultiSubscriptionNotifications: true, monthlyBudgetBase: 0, yearlyBudgetBase: 1000, enableTagBudgets: true
+    })
+    expect(patch).not.toHaveProperty('forgotPasswordEnabled')
+    expect(patch).not.toHaveProperty('tagBudgets')
+  })
+})
 
 describe('cloneSettingsForForm', () => {
   it('deep clones nested settings objects used by SettingsPage forms', () => {
-    const original: Settings = {
-      baseCurrency: 'CNY',
-      timezone: 'Asia/Shanghai',
-      defaultNotifyDays: 3,
-      defaultAdvanceReminderRules: '3&09:30;0&09:30;',
-      rememberSessionDays: 7,
-      forgotPasswordEnabled: false,
-      notifyOnDueDay: true,
-      mergeMultiSubscriptionNotifications: true,
-      monthlyBudgetBase: 100,
-      yearlyBudgetBase: 1000,
-      enableTagBudgets: true,
-      overdueReminderDays: [1, 2, 3],
-      defaultOverdueReminderRules: '1&09:30;2&09:30;',
-      tagBudgets: { video: 50 },
-      emailNotificationsEnabled: true,
-      emailProvider: 'smtp',
-      pushplusNotificationsEnabled: true,
-      telegramNotificationsEnabled: true,
-      serverchanNotificationsEnabled: true,
-      gotifyNotificationsEnabled: true,
-      barkNotificationsEnabled: true,
-      notifyxNotificationsEnabled: true,
-      appriseNotificationsEnabled: true,
-      smtpConfig: {
-        host: 'smtp.example.com',
-        port: 587,
-        secure: false,
-        username: 'user',
-        password: 'secret',
-        from: 'from@example.com',
-        to: 'to@example.com'
-      },
-      resendConfig: {
-        apiBaseUrl: DEFAULT_RESEND_API_URL,
-        apiKey: 're_key',
-        from: 'resend@example.com',
-        to: 'resend-to@example.com'
-      },
-      pushplusConfig: {
-        token: 'token',
-        topic: 'topic'
-      },
-      telegramConfig: {
-        botToken: 'bot',
-        chatId: 'chat'
-      },
-      serverchanConfig: {
-        sendkey: 'sctp123t'
-      },
-      gotifyConfig: {
-        url: 'https://gotify.example.com',
-        token: 'gotify-token',
-        ignoreSsl: true
-      },
-      barkConfig: {
-        serverUrl: 'https://api.day.app',
-        deviceKey: 'device-key',
-        isArchive: true
-      },
-      notifyxConfig: {
-        apiKey: 'notifyx-key',
-        team: 'team-id'
-      },
-      appriseConfig: {
-        apiBaseUrl: 'https://apprise.example.com',
-        key: 'subtracker',
-        ignoreSsl: true,
-        targets: [
-          {
-            id: 'target-1',
-            name: 'Primary',
-            url: 'mailto://demo:test@example.com',
-            enabled: true
-          }
-        ],
-        lastSyncStatus: 'synced',
-        lastSyncAt: '2026-05-28T09:00:00.000Z',
-        lastSyncError: null
-      },
-      notificationTemplateConfig: {
-        ...createEmptyNotificationTemplateConfig(),
-        markdown: {
-          ...createEmptyNotificationTemplateConfig().markdown,
-          singleReminder: {
-            titleTemplate: '## {{title}}',
-            bodyTemplate: '- **名称**：{{subscription.name}}'
-          }
-        }
-      },
-      aiConfig: {
-        enabled: true,
-        dashboardSummaryEnabled: true,
-        providerPreset: 'custom',
-        providerName: 'OpenAI',
-        baseUrl: 'https://example.com',
-        apiKey: 'key',
-        model: 'gpt',
-        timeoutMs: 30000,
-        promptTemplate: 'prompt',
-        dashboardSummaryPromptTemplate: 'summary prompt',
-        capabilities: {
-          vision: true,
-          structuredOutput: true
-        }
-      }
-    }
-
+    const original = settingsFixture()
     const cloned = cloneSettingsForForm(original)
 
     expect(cloned).toEqual(original)

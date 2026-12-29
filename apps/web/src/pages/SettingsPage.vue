@@ -10,7 +10,11 @@
     <n-grid :cols="gridCols" :x-gap="12" :y-gap="12">
       <n-grid-item>
         <n-card :title="t('settings.sections.basic')" class="settings-card">
-          <n-form :model="settingsForm" label-placement="top">
+          <n-alert v-if="!settingsQueryData" :type="loadingSettings ? 'info' : 'warning'">
+            {{ settingsPaused ? t('settings.messages.readPaused') : t(loadingSettings ? 'settings.messages.loadingSettings' : 'settings.messages.loadSettingsFailed') }}
+            <n-button v-if="!loadingSettings && !settingsPaused" size="small" @click="reloadSettings()">{{ t('common.actions.retry') }}</n-button>
+          </n-alert>
+          <n-form v-else :model="settingsForm" label-placement="top">
             <n-grid :cols="formCols" :x-gap="12">
               <n-grid-item>
                 <n-form-item :label="t('settings.labels.baseCurrency')">
@@ -170,7 +174,7 @@
         </n-card>
       </n-grid-item>
 
-      <n-grid-item>
+      <n-grid-item v-if="settingsQueryData">
         <n-card :title="t('settings.sections.currentRates')" class="settings-card">
           <template #header-extra>
             <n-space class="settings-header-tags" wrap>
@@ -216,7 +220,7 @@
       <n-grid-item :span="gridSpanFull">
         <n-card :title="t('settings.sections.notifications')" class="settings-card">
           <template #header-extra>
-            <n-button quaternary size="small" @click="showNotificationTemplatesModal = true">
+            <n-button v-if="settingsQueryData" quaternary size="small" @click="showNotificationTemplatesModal = true">
               {{ t('settings.templates.button') }}
             </n-button>
           </template>
@@ -225,7 +229,7 @@
           </n-alert>
 
           <n-grid :cols="notificationGridCols" :x-gap="12" :y-gap="12">
-            <n-grid-item>
+            <n-grid-item v-if="settingsQueryData">
               <div class="channel-card">
                 <div class="channel-card__header">
                   <span>{{ t('settings.channels.email') }}</span>
@@ -316,7 +320,7 @@
               </div>
             </n-grid-item>
 
-            <n-grid-item>
+            <n-grid-item v-if="settingsQueryData">
               <div class="channel-card">
                 <div class="channel-card__header">
                   <span>{{ t('settings.channels.pushplus') }}</span>
@@ -337,7 +341,7 @@
               </div>
             </n-grid-item>
 
-            <n-grid-item>
+            <n-grid-item v-if="settingsQueryData">
               <div class="channel-card">
                   <div class="channel-card__header">
                   <span>{{ t('settings.channels.telegram') }}</span>
@@ -358,7 +362,7 @@
               </div>
             </n-grid-item>
 
-            <n-grid-item>
+            <n-grid-item v-if="settingsQueryData">
               <div class="channel-card">
                 <div class="channel-card__header">
                   <span>{{ t('settings.channels.serverchan') }}</span>
@@ -376,7 +380,7 @@
               </div>
             </n-grid-item>
 
-            <n-grid-item>
+            <n-grid-item v-if="settingsQueryData">
               <div class="channel-card">
                 <div class="channel-card__header">
                   <span>{{ t('settings.channels.gotify') }}</span>
@@ -401,7 +405,7 @@
               </div>
             </n-grid-item>
 
-            <n-grid-item>
+            <n-grid-item v-if="settingsQueryData">
               <div class="channel-card">
                 <div class="channel-card__header">
                   <span>{{ t('settings.channels.bark') }}</span>
@@ -426,7 +430,7 @@
               </div>
             </n-grid-item>
 
-            <n-grid-item>
+            <n-grid-item v-if="settingsQueryData">
               <div class="channel-card">
                 <div class="channel-card__header">
                   <span>{{ t('settings.channels.notifyx') }}</span>
@@ -447,7 +451,7 @@
               </div>
             </n-grid-item>
 
-            <n-grid-item>
+            <n-grid-item v-if="settingsQueryData">
               <div class="channel-card">
                 <div class="channel-card__header">
                   <span>{{ t('settings.channels.apprise') }}</span>
@@ -482,7 +486,7 @@
             </n-grid-item>
 
             <n-grid-item>
-              <div class="channel-card">
+              <div v-if="webhookQueryData" class="channel-card">
                 <div class="channel-card__header">
                   <span>{{ t('settings.channels.webhook') }}</span>
                   <n-switch v-model:value="webhookForm.enabled" />
@@ -535,12 +539,16 @@
                   </n-space>
                 </n-form>
               </div>
+              <n-alert v-else :type="loadingWebhook ? 'info' : 'warning'">
+                {{ webhookPaused ? t('settings.messages.readPaused') : t(loadingWebhook ? 'settings.messages.loadingWebhook' : 'settings.messages.loadWebhookFailed') }}
+                <n-button v-if="!loadingWebhook && !webhookPaused" size="small" @click="reloadWebhook()">{{ t('common.actions.retry') }}</n-button>
+              </n-alert>
             </n-grid-item>
           </n-grid>
         </n-card>
       </n-grid-item>
 
-      <n-grid-item>
+      <n-grid-item v-if="settingsQueryData">
         <n-card :title="t('settings.sections.ai')" class="settings-card">
           <n-form :model="settingsForm.aiConfig" label-placement="top">
             <n-form-item>
@@ -655,7 +663,7 @@
                     <template #trigger>
                       <div class="switch-disabled-wrapper">
                         <n-switch
-                          v-model:value="settingsForm.forgotPasswordEnabled"
+                          :value="settingsForm.forgotPasswordEnabled"
                           :disabled="true"
                         />
                       </div>
@@ -664,7 +672,7 @@
                   </n-tooltip>
                   <n-switch
                     v-else
-                    v-model:value="settingsForm.forgotPasswordEnabled"
+                    :value="settingsForm.forgotPasswordEnabled"
                     :loading="savingForgotPasswordToggle"
                     :disabled="savingForgotPasswordToggle"
                     @update:value="handleForgotPasswordToggleChange"
@@ -698,7 +706,7 @@
               <n-space vertical style="width: 100%">
                 <div class="card-muted">{{ t('settings.helps.migration') }}</div>
                 <n-space class="settings-actions settings-actions--wrap" wrap>
-                  <n-button type="success" @click="showWallosImportModal = true">{{ t('settings.buttons.importWallos') }}</n-button>
+                  <n-button type="success" :disabled="!settingsQueryData" @click="showWallosImportModal = true">{{ t('settings.buttons.importWallos') }}</n-button>
                 </n-space>
               </n-space>
             </n-card>
@@ -820,7 +828,7 @@ import { t, getDefaultAiPromptByLocale, getDefaultAiSummaryPromptByLocale } from
 import { api } from '@/composables/api'
 import { EXCHANGE_RATE_SNAPSHOT_QUERY_KEY, useExchangeRateSnapshotQuery } from '@/composables/exchange-rate-query'
 import { NOTIFICATION_WEBHOOK_QUERY_KEY, useNotificationWebhookQuery } from '@/composables/notification-webhook-query'
-import { cacheSavedSettings, SETTINGS_QUERY_KEY, useSettingsQuery } from '@/composables/settings-query'
+import { cacheSavedSettings, SETTINGS_QUERY_KEY, useEditableSettings, useSettingsQuery } from '@/composables/settings-query'
 import PageHeader from '@/components/PageHeader.vue'
 import AppriseTargetsModal from '@/components/AppriseTargetsModal.vue'
 import NotificationTemplatesModal from '@/components/NotificationTemplatesModal.vue'
@@ -831,8 +839,8 @@ import { useAuthStore } from '@/stores/auth'
 import { getStoredToken, isRememberedSession } from '@/utils/auth-storage'
 import { buildCurrencyOptions, isRecordCurrency } from '@/utils/currency'
 import { conversionRate, swapCurrencyPair } from '@/utils/currency-converter'
-import { cloneSettingsForForm, type SettingsPageForm } from '@/utils/settings-form'
-import { buildTimeZoneOptions, formatDateTimeInTimezone, normalizeAppTimezone } from '@/utils/timezone'
+import { basicSettingsPatch, cloneSettingsForForm, hasSavedRecoveryChannel, type SettingsPageForm } from '@/utils/settings-form'
+import { buildTimeZoneOptions, formatDateTimeInTimezone } from '@/utils/timezone'
 import { useLocalizedMessage } from '@/utils/localized-message'
 import type {
   AiProviderPreset,
@@ -848,9 +856,13 @@ const message = useLocalizedMessage()
 const appVersion = __APP_VERSION__
 const authStore = useAuthStore()
 const queryClient = useQueryClient()
-const { data: settingsQueryData } = useSettingsQuery()
+const settingsQuery = useSettingsQuery()
+const settingsQueryData = useEditableSettings(settingsQuery)
+const { isFetching: loadingSettings, isPaused: settingsPaused, refetch: reloadSettings } = settingsQuery
 const { data: snapshot } = useExchangeRateSnapshotQuery()
-const { data: webhookQueryData } = useNotificationWebhookQuery()
+const webhookQuery = useNotificationWebhookQuery()
+const webhookQueryData = useEditableSettings(webhookQuery)
+const { isFetching: loadingWebhook, isPaused: webhookPaused, refetch: reloadWebhook } = webhookQuery
 const { width } = useWindowSize()
 const chevronDownOutline = ChevronDownOutline
 const chevronUpOutline = ChevronUpOutline
@@ -1048,17 +1060,7 @@ const emailProviderOptions = computed(() => [
   { label: t('settings.options.emailProvider.smtp'), value: 'smtp' },
   { label: t('settings.options.emailProvider.resend'), value: 'resend' }
 ] satisfies Array<{ label: string; value: 'smtp' | 'resend' }>)
-const forgotPasswordToggleUnlocked = computed(
-  () =>
-    settingsForm.emailNotificationsEnabled ||
-    settingsForm.pushplusNotificationsEnabled ||
-    settingsForm.telegramNotificationsEnabled ||
-    settingsForm.serverchanNotificationsEnabled ||
-    settingsForm.gotifyNotificationsEnabled ||
-    settingsForm.barkNotificationsEnabled ||
-    settingsForm.notifyxNotificationsEnabled ||
-    (settingsForm.appriseNotificationsEnabled && settingsForm.appriseConfig.targets.some((target) => target.enabled))
-)
+const forgotPasswordToggleUnlocked = computed(() => hasSavedRecoveryChannel(settingsQueryData.value))
 const appriseTargetCount = computed(() => settingsForm.appriseConfig.targets.length)
 const appriseEnabledTargetCount = computed(() => settingsForm.appriseConfig.targets.filter((target) => target.enabled).length)
 const appriseSyncStatusText = computed(() => t(`settings.apprise.syncStatus.${settingsForm.appriseConfig.lastSyncStatus}`))
@@ -1374,19 +1376,21 @@ watch(
   { immediate: true }
 )
 
-watch(
-  forgotPasswordToggleUnlocked,
-  (unlocked) => {
-    if (!unlocked) {
-      settingsForm.forgotPasswordEnabled = false
-    }
-  },
-  { immediate: true }
-)
-
-async function applySavedSettings(result: Settings) {
-  await cacheSavedSettings(queryClient, result)
-  Object.assign(settingsForm, cloneSettingsForForm(result))
+async function saveSettingsPatch(patch: Partial<Settings>) {
+  if (!settingsQueryData.value) {
+    message.error(t('settings.messages.loadSettingsFailed'))
+    return
+  }
+  try {
+    const result = await api.updateSettings(patch)
+    await cacheSavedSettings(queryClient, result)
+    Object.assign(settingsForm, cloneSettingsForForm(result))
+    return result
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : t('common.errors.requestFailed'))
+    // A lost acknowledgement may still have changed recovery access.
+    if (authStore.token && authStore.token === getStoredToken()) await reloadSettings()
+  }
 }
 
 async function refreshConvertedAmounts() {
@@ -1399,26 +1403,15 @@ async function refreshConvertedAmounts() {
 }
 
 async function saveBasicSettings() {
-  if (savingBasicSettings.value || refreshingRates.value) return
+  if (!settingsQueryData.value || savingBasicSettings.value || refreshingRates.value) return
   if (authStore.token !== getStoredToken()) {
     message.error(t('common.errors.sessionChanged'))
     return
   }
   savingBasicSettings.value = true
   try {
-    const result = await api.updateSettings({
-      baseCurrency: settingsForm.baseCurrency.toUpperCase(),
-      timezone: normalizeAppTimezone(settingsForm.timezone),
-      defaultAdvanceReminderRules: settingsForm.defaultAdvanceReminderRules,
-      rememberSessionDays: settingsForm.rememberSessionDays,
-      forgotPasswordEnabled: settingsForm.forgotPasswordEnabled,
-      mergeMultiSubscriptionNotifications: settingsForm.mergeMultiSubscriptionNotifications,
-      monthlyBudgetBase: settingsForm.monthlyBudgetBase,
-      yearlyBudgetBase: settingsForm.yearlyBudgetBase,
-      enableTagBudgets: settingsForm.enableTagBudgets,
-      defaultOverdueReminderRules: settingsForm.defaultOverdueReminderRules
-    })
-    await applySavedSettings(result)
+    const result = await saveSettingsPatch(basicSettingsPatch(settingsForm))
+    if (!result) return
     message.success(t('settings.messages.basicSaved'))
     targetCurrency.value = settingsForm.baseCurrency.toUpperCase()
     await Promise.all([
@@ -1438,14 +1431,14 @@ async function saveEmailSettings() {
   if (!validateEmailSettings('save')) return
   savingEmailSettings.value = true
   try {
-    const result = await api.updateSettings({
+    const result = await saveSettingsPatch({
       emailNotificationsEnabled: settingsForm.emailNotificationsEnabled,
       emailProvider: settingsForm.emailProvider,
       smtpConfig: settingsForm.smtpConfig,
       resendConfig: settingsForm.resendConfig
     })
-    await applySavedSettings(result)
-    message.success(settingsForm.emailNotificationsEnabled ? t('settings.messages.emailSaved') : t('settings.messages.emailDisabled'))
+    if (!result) return
+    message.success(result.emailNotificationsEnabled ? t('settings.messages.emailSaved') : t('settings.messages.emailDisabled'))
   } finally {
     savingEmailSettings.value = false
   }
@@ -1456,12 +1449,12 @@ async function savePushplusSettings() {
   if (!validatePushplusSettings('save')) return
   savingPushplusSettings.value = true
   try {
-    const result = await api.updateSettings({
+    const result = await saveSettingsPatch({
       pushplusNotificationsEnabled: settingsForm.pushplusNotificationsEnabled,
       pushplusConfig: settingsForm.pushplusConfig
     })
-    await applySavedSettings(result)
-    message.success(settingsForm.pushplusNotificationsEnabled ? t('settings.messages.pushplusSaved') : t('settings.messages.pushplusDisabled'))
+    if (!result) return
+    message.success(result.pushplusNotificationsEnabled ? t('settings.messages.pushplusSaved') : t('settings.messages.pushplusDisabled'))
   } finally {
     savingPushplusSettings.value = false
   }
@@ -1472,12 +1465,12 @@ async function saveTelegramSettings() {
   if (!validateTelegramSettings('save')) return
   savingTelegramSettings.value = true
   try {
-    const result = await api.updateSettings({
+    const result = await saveSettingsPatch({
       telegramNotificationsEnabled: settingsForm.telegramNotificationsEnabled,
       telegramConfig: settingsForm.telegramConfig
     })
-    await applySavedSettings(result)
-    message.success(settingsForm.telegramNotificationsEnabled ? t('settings.messages.telegramSaved') : t('settings.messages.telegramDisabled'))
+    if (!result) return
+    message.success(result.telegramNotificationsEnabled ? t('settings.messages.telegramSaved') : t('settings.messages.telegramDisabled'))
   } finally {
     savingTelegramSettings.value = false
   }
@@ -1488,12 +1481,12 @@ async function saveServerchanSettings() {
   if (!validateServerchanSettings('save')) return
   savingServerchanSettings.value = true
   try {
-    const result = await api.updateSettings({
+    const result = await saveSettingsPatch({
       serverchanNotificationsEnabled: settingsForm.serverchanNotificationsEnabled,
       serverchanConfig: settingsForm.serverchanConfig
     })
-    await applySavedSettings(result)
-    message.success(settingsForm.serverchanNotificationsEnabled ? t('settings.messages.serverchanSaved') : t('settings.messages.serverchanDisabled'))
+    if (!result) return
+    message.success(result.serverchanNotificationsEnabled ? t('settings.messages.serverchanSaved') : t('settings.messages.serverchanDisabled'))
   } finally {
     savingServerchanSettings.value = false
   }
@@ -1504,12 +1497,12 @@ async function saveGotifySettings() {
   if (!validateGotifySettings('save')) return
   savingGotifySettings.value = true
   try {
-    const result = await api.updateSettings({
+    const result = await saveSettingsPatch({
       gotifyNotificationsEnabled: settingsForm.gotifyNotificationsEnabled,
       gotifyConfig: settingsForm.gotifyConfig
     })
-    await applySavedSettings(result)
-    message.success(settingsForm.gotifyNotificationsEnabled ? t('settings.messages.gotifySaved') : t('settings.messages.gotifyDisabled'))
+    if (!result) return
+    message.success(result.gotifyNotificationsEnabled ? t('settings.messages.gotifySaved') : t('settings.messages.gotifyDisabled'))
   } finally {
     savingGotifySettings.value = false
   }
@@ -1520,12 +1513,12 @@ async function saveBarkSettings() {
   if (!validateBarkSettings('save')) return
   savingBarkSettings.value = true
   try {
-    const result = await api.updateSettings({
+    const result = await saveSettingsPatch({
       barkNotificationsEnabled: settingsForm.barkNotificationsEnabled,
       barkConfig: settingsForm.barkConfig
     })
-    await applySavedSettings(result)
-    message.success(settingsForm.barkNotificationsEnabled ? t('settings.messages.barkSaved') : t('settings.messages.barkDisabled'))
+    if (!result) return
+    message.success(result.barkNotificationsEnabled ? t('settings.messages.barkSaved') : t('settings.messages.barkDisabled'))
   } finally {
     savingBarkSettings.value = false
   }
@@ -1536,12 +1529,12 @@ async function saveNotifyxSettings() {
   if (!validateNotifyxSettings('save')) return
   savingNotifyxSettings.value = true
   try {
-    const result = await api.updateSettings({
+    const result = await saveSettingsPatch({
       notifyxNotificationsEnabled: settingsForm.notifyxNotificationsEnabled,
       notifyxConfig: settingsForm.notifyxConfig
     })
-    await applySavedSettings(result)
-    message.success(settingsForm.notifyxNotificationsEnabled ? t('settings.messages.notifyxSaved') : t('settings.messages.notifyxDisabled'))
+    if (!result) return
+    message.success(result.notifyxNotificationsEnabled ? t('settings.messages.notifyxSaved') : t('settings.messages.notifyxDisabled'))
   } finally {
     savingNotifyxSettings.value = false
   }
@@ -1554,15 +1547,15 @@ async function saveAppriseSettings() {
 
   savingAppriseSettings.value = true
   try {
-    const result = await api.updateSettings({
+    const result = await saveSettingsPatch({
       appriseNotificationsEnabled: settingsForm.appriseNotificationsEnabled,
       appriseConfig: payload
     })
-    await applySavedSettings(result)
+    if (!result) return
     if (result.appriseConfig.lastSyncStatus === 'failed' && result.appriseConfig.lastSyncError) {
       message.warning(t('settings.messages.appriseSavedWithSyncFailure', { error: result.appriseConfig.lastSyncError }))
     } else {
-      message.success(settingsForm.appriseNotificationsEnabled ? t('settings.messages.appriseSaved') : t('settings.messages.appriseDisabled'))
+      message.success(result.appriseNotificationsEnabled ? t('settings.messages.appriseSaved') : t('settings.messages.appriseDisabled'))
     }
   } finally {
     savingAppriseSettings.value = false
@@ -1580,7 +1573,7 @@ async function saveAiSettings() {
   dashboardSummaryPromptInput.value = dashboardSummaryPromptTemplate || getDefaultAiSummaryPromptByLocale()
   savingAiSettings.value = true
   try {
-    const result = await api.updateSettings({
+    const result = await saveSettingsPatch({
       aiConfig: {
         ...settingsForm.aiConfig,
         capabilities: {
@@ -1590,10 +1583,10 @@ async function saveAiSettings() {
         dashboardSummaryPromptTemplate
       }
     })
-    await applySavedSettings(result)
+    if (!result) return
     aiPromptInput.value = result.aiConfig.promptTemplate.trim() || getDefaultAiPromptByLocale()
     dashboardSummaryPromptInput.value = result.aiConfig.dashboardSummaryPromptTemplate.trim() || getDefaultAiSummaryPromptByLocale()
-    message.success(settingsForm.aiConfig.enabled ? t('settings.messages.aiSaved') : t('settings.messages.aiDisabled'))
+    message.success(result.aiConfig.enabled ? t('settings.messages.aiSaved') : t('settings.messages.aiDisabled'))
   } finally {
     savingAiSettings.value = false
   }
@@ -1714,23 +1707,17 @@ async function submitCredentialsChange() {
 }
 
 async function handleForgotPasswordToggleChange(value: boolean) {
-  if (savingForgotPasswordToggle.value) return
-  const previousValue = settingsForm.forgotPasswordEnabled
-  settingsForm.forgotPasswordEnabled = value
+  if (savingForgotPasswordToggle.value || !forgotPasswordToggleUnlocked.value) return
   savingForgotPasswordToggle.value = true
   try {
-    const result = await api.updateSettings({
-      forgotPasswordEnabled: value
-    })
-    await applySavedSettings(result)
-    message.success(value ? t('settings.messages.forgotPasswordEnabled') : t('settings.messages.forgotPasswordDisabled'))
-  } catch (error) {
-    settingsForm.forgotPasswordEnabled = previousValue
-    message.error(error instanceof Error ? error.message : t('settings.messages.forgotPasswordSaveFailed'))
+    const result = await saveSettingsPatch({ forgotPasswordEnabled: value })
+    if (!result) return
+    message.success(result.forgotPasswordEnabled ? t('settings.messages.forgotPasswordEnabled') : t('settings.messages.forgotPasswordDisabled'))
   } finally {
     savingForgotPasswordToggle.value = false
   }
 }
+
 
 async function testEmail() {
   if (!validateEmailSettings('test')) return
@@ -1817,10 +1804,10 @@ function handleAppriseTargetsSave(targets: AppriseTarget[]) {
 
 async function handleNotificationTemplatesSave(config: NotificationTemplateConfig) {
   try {
-    const result = await api.updateSettings({
+    const result = await saveSettingsPatch({
       notificationTemplateConfig: config
     })
-    await applySavedSettings(result)
+    if (!result) return
     showNotificationTemplatesModal.value = false
     message.success(t('settings.messages.notificationTemplatesSaved'))
   } catch (error) {
@@ -1909,7 +1896,7 @@ function handleSubtrackerBackupImported(result: { mode: 'replace' | 'append'; re
 }
 
 async function saveWebhook() {
-  if (savingWebhookSettings.value) return
+  if (!webhookQueryData.value || savingWebhookSettings.value) return
   if (!validateWebhookSettings('save')) return
   savingWebhookSettings.value = true
   try {
@@ -1921,9 +1908,13 @@ async function saveWebhook() {
       payloadTemplate: webhookForm.payloadTemplate.trim() || DEFAULT_NOTIFICATION_WEBHOOK_PAYLOAD_TEMPLATE,
       ignoreSsl: webhookForm.ignoreSsl
     })
+    await queryClient.cancelQueries({ queryKey: NOTIFICATION_WEBHOOK_QUERY_KEY })
     Object.assign(webhookForm, saved)
     queryClient.setQueryData(NOTIFICATION_WEBHOOK_QUERY_KEY, saved)
-    message.success(webhookForm.enabled ? t('settings.messages.webhookSaved') : t('settings.messages.webhookDisabled'))
+    message.success(saved.enabled ? t('settings.messages.webhookSaved') : t('settings.messages.webhookDisabled'))
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : t('common.errors.requestFailed'))
+    if (authStore.token && authStore.token === getStoredToken()) await reloadWebhook()
   } finally {
     savingWebhookSettings.value = false
   }
