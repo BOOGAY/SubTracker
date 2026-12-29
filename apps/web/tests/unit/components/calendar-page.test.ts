@@ -5,9 +5,10 @@ import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { ref } from 'vue'
 import { expect, it, vi } from 'vitest'
 import CalendarPage from '@/pages/CalendarPage.vue'
+import type { CalendarEvent } from '@/types/api'
 
 const settings = ref<{ timezone: string; baseCurrency: string }>()
-const readEvents = vi.hoisted(() => vi.fn(async () => []))
+const readEvents = vi.hoisted(() => vi.fn<() => Promise<CalendarEvent[]>>().mockResolvedValue([]))
 vi.mock('@/composables/settings-query', () => ({
   useSettingsQuery: () => ({ data: settings, isError: ref(false) })
 }))
@@ -23,7 +24,7 @@ it('keeps the real month grid, selected date and query aligned across New Year a
       plugins: [[VueQueryPlugin, { queryClient: client }]],
       stubs: {
         PageHeader: true, StatCard: true, NGrid: container, NGridItem: container,
-        NCard: container, NTabs: container, NTabPane: container, NDataTable: true
+        NCard: container, NTabs: container, NTabPane: container, NDataTable: true, RouterLink: container
       }
     }
   })
@@ -58,6 +59,82 @@ it('keeps the real month grid, selected date and query aligned across New Year a
   } finally {
     wrapper.unmount()
     client.clear()
+    settings.value = undefined
     vi.useRealTimers()
+  }
+})
+
+function mountCalendar() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const container = { template: '<div><slot /></div>' }
+  const wrapper = mount(CalendarPage, {
+    global: {
+      plugins: [[VueQueryPlugin, { queryClient: client }]],
+      stubs: {
+        PageHeader: true,
+        StatCard: { props: ['label', 'value', 'suffix'], template: '<div class="stat">{{ label }} {{ value }} {{ suffix }}</div>' },
+        NGrid: container, NGridItem: container,
+        NCard: { template: '<div><slot name="header-extra" /><slot /></div>' },
+        NTabs: container, NTabPane: container, NDataTable: true, RouterLink: container
+      }
+    }
+  })
+  return { wrapper, client, dispose: () => { wrapper.unmount(); client.clear(); settings.value = undefined; vi.useRealTimers() } }
+}
+
+const local: CalendarEvent = {
+  id: 'base', title: 'Music', date: '2026-05-08', currency: 'CNY', amount: 5,
+  convertedAmount: 5, baseCurrency: 'CNY', rateIsStale: false, status: 'active'
+}
+const foreign = { ...local, id: 'foreign', title: 'Movies', currency: 'USD', convertedAmount: null }
+
+it('keeps unpriced reminders visible, hides incomplete totals and restores them on refresh', async () => {
+  vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-05-08T12:00:00Z') })
+  settings.value = { timezone: 'UTC', baseCurrency: 'CNY' }
+  readEvents.mockResolvedValueOnce([local, foreign, { ...local, id: 'next', date: '2026-05-09' }])
+  const { wrapper, client, dispose } = mountCalendar()
+  try {
+    await flushPromises()
+    expect(wrapper.get('.n-alert').text()).toContain('USD')
+    expect(wrapper.text()).toContain('USD 5.00')
+    expect(wrapper.findAll('.day-event-item')).toHaveLength(2)
+    expect(wrapper.findAll('.stat')[2].text()).toContain('—')
+    expect(wrapper.get('.day-summary-inline').text()).not.toContain('CNY 5.00')
+    expect(wrapper.findAll('.calendar-cell-summary__amount').map(cell => cell.text())).toEqual(['—', 'CNY 5'])
+    readEvents.mockResolvedValueOnce([local, { ...foreign, convertedAmount: 40, rateIsStale: true }])
+    await client.invalidateQueries({ queryKey: ['calendar-events'] })
+    await flushPromises()
+    expect(wrapper.get('.n-alert').text()).toContain('上次')
+    expect(wrapper.get('.day-summary-inline').text()).toContain('CNY 45.00')
+    readEvents.mockRejectedValueOnce(new Error('offline during refresh'))
+    await client.invalidateQueries({ queryKey: ['calendar-events'] })
+    await flushPromises()
+    expect(wrapper.findAll('.n-alert')).toHaveLength(2)
+    expect(wrapper.text()).toContain('上次有效汇率')
+    expect(wrapper.get('.day-summary-inline').text()).toContain('CNY 45.00')
+    readEvents.mockResolvedValueOnce([local, { ...foreign, convertedAmount: 35 }])
+    await wrapper.get('.n-alert button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.n-alert').exists()).toBe(false)
+    expect(wrapper.findAll('.stat')[2].text()).toContain('CNY 40.00')
+  } finally {
+    dispose()
+  }
+})
+
+it('distinguishes a failed calendar request from a successful empty month', async () => {
+  settings.value = { timezone: 'UTC', baseCurrency: 'EUR' }
+  readEvents.mockRejectedValueOnce(new Error('offline'))
+  const { wrapper, dispose } = mountCalendar()
+  try {
+    await flushPromises()
+    expect(wrapper.findAll('.stat')[2].text()).not.toContain('EUR 0.00')
+    expect(wrapper.text()).not.toContain('当天无续订')
+    await wrapper.get('.n-alert button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.stat')[2].text()).toContain('EUR 0.00')
+    expect(wrapper.text()).toContain('当天无续订')
+  } finally {
+    dispose()
   }
 })

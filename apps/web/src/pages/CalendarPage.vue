@@ -12,21 +12,21 @@
         <stat-card :label="t('calendar.cards.currentMonth')" :value="panelMonthLabel" :suffix="t('calendar.cards.currentMonthSuffix')" :icon="calendarClearOutline" />
       </n-grid-item>
       <n-grid-item>
-        <stat-card :label="t('calendar.cards.monthlyRenewalCount')" :value="monthEventCount" :suffix="t('calendar.cards.monthlyRenewalCountSuffix')" :icon="notificationsOutline" />
+        <stat-card :label="t('calendar.cards.monthlyRenewalCount')" :value="ready ? events.length : '—'" :suffix="t('calendar.cards.monthlyRenewalCountSuffix')" :icon="notificationsOutline" />
       </n-grid-item>
       <n-grid-item>
         <stat-card
           :label="t('calendar.cards.monthlySpend')"
-          :value="`${baseCurrency} ${monthConvertedAmount.toFixed(2)}`"
-          :suffix="t('calendar.cards.convertedSuffix')"
+          :value="formatConverted(monthConvertedAmount)"
+          :suffix="monthConvertedAmount === null ? '' : t('calendar.cards.convertedSuffix')"
           :icon="walletOutline"
         />
       </n-grid-item>
       <n-grid-item>
         <stat-card
           :label="t('calendar.cards.selectedDateRenewals')"
-          :value="selectedDateEvents.length"
-          :suffix="`${selectedDateLabel} · ${baseCurrency} ${selectedDateConvertedAmount.toFixed(2)}`"
+          :value="ready ? selectedDateEvents.length : '—'"
+          :suffix="`${selectedDateLabel} · ${formatConverted(selectedDateConvertedAmount)}`"
           :icon="todayOutline"
         />
       </n-grid-item>
@@ -34,7 +34,13 @@
 
     <n-card class="calendar-panel-card">
       <n-alert v-if="settingsError || calendarEventsQuery.isError.value" type="error">
-        {{ t('common.errors.requestFailed') }}
+        {{ ready ? t('calendar.refreshFailed') : t('common.errors.requestFailed') }}
+        <n-button size="small" :loading="retrying" @click="reloadCalendar">{{ t('common.actions.refresh') }}</n-button>
+      </n-alert>
+      <n-alert v-if="unpriced.length || usingRetainedRates" type="warning">
+        <div v-if="unpriced.length">{{ t('calendar.missingRates', { currencies: unpriced.join(', '), baseCurrency }) }}</div>
+        <div v-if="usingRetainedRates">{{ t('settings.messages.ratesRetained') }}</div>
+        <router-link to="/settings">{{ t('settings.page.title') }}</router-link>
       </n-alert>
       <div class="calendar-navigation">
         <strong class="calendar-month-title" aria-live="polite">{{ panelMonthLabel }}</strong>
@@ -65,7 +71,7 @@
                     <div v-if="getDaySummary(year, month, date)" class="calendar-cell-summary">
                       <div class="calendar-cell-summary__count">{{ getDaySummary(year, month, date)?.count }} {{ t('calendar.detail.itemsSuffix') }}</div>
                       <div class="calendar-cell-summary__amount">
-                        {{ baseCurrency }} {{ getDaySummary(year, month, date)?.convertedAmount.toFixed(0) }}
+                        {{ formatConverted(getDaySummary(year, month, date)?.convertedAmount, 0) }}
                       </div>
                     </div>
                   </template>
@@ -77,11 +83,11 @@
               <n-card :title="t('calendar.detail.dayRenewalsTitle', { date: selectedDateLabel })" size="small" class="day-detail-card">
                 <template #header-extra>
                   <span class="day-summary-inline">
-                    {{ t('calendar.detail.dayRenewalsSummary', { count: selectedDateEvents.length, currency: baseCurrency, amount: selectedDateConvertedAmount.toFixed(2) }) }}
+                    {{ ready ? t('calendar.detail.dayRenewalsSummary', { count: selectedDateEvents.length, total: formatConverted(selectedDateConvertedAmount) }) : '—' }}
                   </span>
                 </template>
 
-                <n-empty v-if="selectedDateEvents.length === 0" :description="t('calendar.detail.noRenewalOnDay')" />
+                <n-empty v-if="ready && selectedDateEvents.length === 0" :description="t('calendar.detail.noRenewalOnDay')" />
 
                 <n-space v-else vertical :size="10">
                   <div v-for="item in selectedDateEvents" :key="item.id" class="day-event-item">
@@ -93,8 +99,7 @@
                     </div>
 
                     <div class="day-event-item__meta">
-                      {{ item.currency }} {{ item.amount.toFixed(2) }} / {{ t('calendar.detail.converted') }} {{ baseCurrency }}
-                      {{ item.convertedAmount.toFixed(2) }}
+                      {{ item.currency }} {{ item.amount.toFixed(2) }} / {{ t('calendar.detail.converted') }} {{ formatConverted(item.convertedAmount) }}
                     </div>
                   </div>
                 </n-space>
@@ -104,7 +109,7 @@
         </n-tab-pane>
 
         <n-tab-pane name="list" :tab="t('calendar.tabs.list')">
-          <n-data-table :columns="columns" :data="events" :pagination="{ pageSize: 12 }" />
+          <n-data-table v-if="ready" :columns="columns" :data="events" :pagination="{ pageSize: 12 }" />
         </n-tab-pane>
       </n-tabs>
     </n-card>
@@ -150,8 +155,8 @@ const walletOutline = WalletOutline
 const todayOutline = TodayOutline
 
 const tab = ref(width.value < 720 ? 'list' : 'month')
-const { data: settings, isError: settingsError } = useSettingsQuery()
-const baseCurrency = computed(() => settings.value?.baseCurrency ?? 'CNY')
+const settingsQuery = useSettingsQuery()
+const { data: settings, isError: settingsError } = settingsQuery
 const now = useNow({ interval: 60000 })
 const today = computed(() => currentBusinessDateString(settings.value?.timezone, now.value))
 const selectedDay = ref<string | null>(null)
@@ -161,7 +166,22 @@ const panelMonthKey = computed(() => selectedDateLabel.value.slice(0, 7))
 const panelMonthLabel = computed(() => formatMonthLabelInTimezone(selectedDateLabel.value, settings.value?.timezone))
 const panelMonthRange = computed(() => monthRangeFromMonthKey(panelMonthKey.value))
 const calendarEventsQuery = useCalendarEventsQuery(panelMonthRange, settings)
+const ready = computed(() => calendarEventsQuery.data.value !== undefined)
 const events = computed(() => calendarEventsQuery.data.value ?? [])
+const baseCurrency = computed(() => events.value[0]?.baseCurrency ?? settings.value?.baseCurrency)
+const unpriced = computed(() => [...new Set(events.value.filter(item => item.convertedAmount == null).map(item => item.currency))])
+const usingRetainedRates = computed(() => events.value.some(item => item.rateIsStale))
+const retrying = ref(false)
+async function reloadCalendar() {
+  if (retrying.value) return
+  retrying.value = true
+  try {
+    if (settingsError.value) await settingsQuery.refetch()
+    if (settings.value && calendarEventsQuery.isError.value) await calendarEventsQuery.refetch()
+  } finally {
+    retrying.value = false
+  }
+}
 const summaryCols = computed(() => (width.value < 640 ? 1 : width.value < 1100 ? 2 : 4))
 const calendarCols = computed(() => (width.value < 1100 ? 1 : 2))
 
@@ -176,12 +196,23 @@ const eventMap = computed(() => {
   return map
 })
 
-const selectedDateEvents = computed(() =>
-  events.value.filter((item) => formatDateInTimezone(item.date, settings.value?.timezone) === selectedDateLabel.value)
-)
-const selectedDateConvertedAmount = computed(() => selectedDateEvents.value.reduce((sum, item) => sum + item.convertedAmount, 0))
-const monthEventCount = computed(() => events.value.length)
-const monthConvertedAmount = computed(() => events.value.reduce((sum, item) => sum + item.convertedAmount, 0))
+function total(items: CalendarEvent[]) {
+  if (!ready.value) return null
+  let sum = 0
+  for (const item of items) {
+    if (item.convertedAmount == null) return null
+    sum += item.convertedAmount
+  }
+  return sum
+}
+
+function formatConverted(amount: number | null | undefined, digits = 2) {
+  return amount == null || !baseCurrency.value ? '—' : `${baseCurrency.value} ${amount.toFixed(digits)}`
+}
+
+const selectedDateEvents = computed(() => eventMap.value.get(selectedDateLabel.value) ?? [])
+const selectedDateConvertedAmount = computed(() => total(selectedDateEvents.value))
+const monthConvertedAmount = computed(() => total(events.value))
 
 const columns = [
   { title: t('calendar.table.subscription'), key: 'title' },
@@ -198,7 +229,7 @@ const columns = [
   {
     title: t('calendar.table.convertedAmount'),
     key: 'convertedAmount',
-    render: (row: CalendarEvent) => `${baseCurrency.value} ${row.convertedAmount.toFixed(2)}`
+    render: (row: CalendarEvent) => formatConverted(row.convertedAmount)
   },
   {
     title: t('calendar.table.status'),
@@ -235,7 +266,7 @@ function getDaySummary(year: number, month: number, date: number) {
 
   return {
     count: items.length,
-    convertedAmount: items.reduce((sum, item) => sum + item.convertedAmount, 0)
+    convertedAmount: total(items)
   }
 }
 </script>

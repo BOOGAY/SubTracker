@@ -610,6 +610,8 @@ export default {
       subtitle: 'View subscription dates in calendar and list views'
     },
     navigation: { previous: 'Previous month', today: 'Today', next: 'Next month' },
+    refreshFailed: 'Could not update the calendar. The last available data is shown.',
+    missingRates: 'No conversion from {currencies} to {baseCurrency} is available. Original amounts are shown. Totals are hidden for affected days and months. Refresh exchange rates in settings.',
     cards: {
       currentMonth: 'Current month',
       currentMonthSuffix: 'Month currently in view',
@@ -625,7 +627,7 @@ export default {
     },
     detail: {
       dayRenewalsTitle: 'Renewals on {date}',
-      dayRenewalsSummary: '{count} subscriptions · {currency} {amount}',
+      dayRenewalsSummary: '{count} subscriptions · {total}',
       noRenewalOnDay: 'No renewals on this day',
       converted: 'Converted',
       itemsSuffix: 'items'

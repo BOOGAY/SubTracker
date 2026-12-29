@@ -186,15 +186,7 @@ export interface StatisticsOverview {
   }>
 }
 
-export interface CalendarEvent {
-  id: string
-  title: string
-  date: string
-  currency: string
-  amount: number
-  convertedAmount: number
-  status: SubscriptionStatus
-}
+export type CalendarEvent = import('@subtracker/shared').CalendarEventDto
 
 export interface EmailConfig {
   host: string

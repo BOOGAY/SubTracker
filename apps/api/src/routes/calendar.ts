@@ -2,10 +2,11 @@ import { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { prisma } from '../db'
 import { sendOk, sendError } from '../http'
-import { ensureExchangeRates, getBaseCurrency } from '../services/exchange-rate.service'
+import { getBaseCurrency } from '../services/exchange-rate.service'
+import { prepareReportConversion } from '../services/report-conversion.service'
 import { projectRenewalEvents } from '../services/projected-renewal.service'
 import { getAppTimezone } from '../services/settings.service'
-import { convertAmount } from '../utils/money'
+import type { CalendarEventDto } from '@subtracker/shared'
 import {
   endOfDayDateInTimezone,
   endOfMonthDateInTimezone,
@@ -57,7 +58,6 @@ export async function calendarRoutes(app: FastifyInstance) {
     })
 
     const baseCurrency = await getBaseCurrency()
-    const rates = await ensureExchangeRates(baseCurrency)
     const projectedEvents = projectRenewalEvents(subscriptions, {
       start,
       end,
@@ -65,13 +65,16 @@ export async function calendarRoutes(app: FastifyInstance) {
       timezone
     })
 
-    const events = projectedEvents.map((item) => ({
+    const pricing = await prepareReportConversion(baseCurrency, projectedEvents)
+    const events = projectedEvents.map((item): CalendarEventDto => ({
       id: item.id,
       title: item.title,
       date: formatDateInTimezone(item.date, timezone),
       currency: item.currency,
       amount: item.amount,
-      convertedAmount: convertAmount(item.amount, item.currency, baseCurrency, rates.baseCurrency, rates.rates),
+      baseCurrency,
+      convertedAmount: pricing.convert(item),
+      rateIsStale: pricing.usesStaleRate(item),
       status: item.status
     }))
 

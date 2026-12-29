@@ -611,6 +611,8 @@ export default {
       subtitle: '查看订阅日期分布，支持月视图和列表视图'
     },
     navigation: { previous: '上个月', today: '今天', next: '下个月' },
+    refreshFailed: '日历更新失败，当前显示上次加载的数据。',
+    missingRates: '暂时无法将 {currencies} 折算为 {baseCurrency}。已保留原币金额，涉及这些币种的日期和月份暂不显示合计。可在系统设置中刷新汇率。',
     cards: {
       currentMonth: '当前月份',
       currentMonthSuffix: '当前正在查看的月份',
@@ -626,7 +628,7 @@ export default {
     },
     detail: {
       dayRenewalsTitle: '当天续订（{date}）',
-      dayRenewalsSummary: '共 {count} 笔 · {currency} {amount}',
+      dayRenewalsSummary: '共 {count} 笔 · {total}',
       noRenewalOnDay: '当天无续订',
       converted: '折算',
       itemsSuffix: '笔'

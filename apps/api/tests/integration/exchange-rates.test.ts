@@ -21,6 +21,8 @@ beforeAll(async () => {
   await exchangeRateRoutes(app)
   const { subscriptionRoutes } = await import('../../src/routes/subscriptions')
   await subscriptionRoutes(app)
+  const { calendarRoutes } = await import('../../src/routes/calendar')
+  await calendarRoutes(app)
 }, 30000)
 
 beforeEach(async () => {
@@ -39,6 +41,66 @@ afterAll(async () => {
 function refresh() {
   return app.inject({ method: 'POST', url: '/exchange-rates/refresh' })
 }
+
+describe('calendar pricing and availability', () => {
+  const due = new Date('2026-05-08T00:00:00Z')
+  function add(currency: string, amount = 5, nextRenewalDate = due) {
+    return db.subscription.create({ data: {
+      id: currency, name: currency, currency, amount, billingIntervalUnit: 'year',
+      startDate: new Date('2025-01-01T00:00:00Z'), nextRenewalDate
+    } })
+  }
+  async function events() {
+    const response = await app.inject({ method: 'GET', url: '/calendar/events?start=2026-05-01&end=2026-05-31' })
+    expect(response.statusCode, response.body).toBe(200)
+    return response.json().data
+  }
+
+  it('does not contact the provider for an empty, out-of-range, free or local calendar', async () => {
+    provider.mockRejectedValue(new Error('offline'))
+    expect(await events()).toEqual([])
+    await add('CAD', 7, new Date('2026-04-20T00:00:00Z'))
+    await add('CNY')
+    await add('USD', 0)
+    const rows = await events()
+    expect(rows).toHaveLength(2)
+    expect(rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ currency: 'CNY', convertedAmount: 5 }),
+      expect.objectContaining({ currency: 'USD', convertedAmount: 0 })
+    ]))
+    expect(provider).not.toHaveBeenCalled()
+  })
+
+  it('preserves dates and originals offline and converts the same items once rates recover', async () => {
+    await add('CNY')
+    await add('USD')
+    await add('USDT')
+    provider.mockRejectedValueOnce(new Error('offline'))
+    const offline = await events()
+    expect(offline).toHaveLength(3)
+    expect(offline).toContainEqual(expect.objectContaining({
+      date: '2026-05-08', title: 'USD', currency: 'USD', amount: 5, baseCurrency: 'CNY', convertedAmount: null
+    }))
+    expect(offline).toContainEqual(expect.objectContaining({ currency: 'CNY', convertedAmount: 5 }))
+    expect(provider).toHaveBeenCalledOnce()
+    provider.mockResolvedValueOnce(Response.json({ rates: { USD: 0.125 } }))
+    const partial = await events()
+    expect(partial).toContainEqual(expect.objectContaining({ currency: 'USD', convertedAmount: 40 }))
+    expect(partial).toContainEqual(expect.objectContaining({ currency: 'USDT', convertedAmount: null }))
+    provider.mockResolvedValueOnce(Response.json({ rates: { USD: 0.125, USDT: 0.2 } }))
+    await refresh()
+    expect(await events()).toContainEqual(expect.objectContaining({ currency: 'USDT', convertedAmount: 25 }))
+    expect(provider).toHaveBeenCalledTimes(3)
+    expect(await db.paymentRecord.count()).toBe(0)
+  })
+
+  it('identifies an estimate using a retained quote after a refresh failure', async () => {
+    await add('USD', 14)
+    await db.exchangeRateSnapshot.create({ data: previous })
+    provider.mockRejectedValue(new Error('offline'))
+    expect(await events()).toMatchObject([{ currency: 'USD', convertedAmount: 100, rateIsStale: true }])
+  })
+})
 
 describe('exchange-rate snapshots and refreshes', () => {
   it.each([

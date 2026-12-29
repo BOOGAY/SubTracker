@@ -775,7 +775,10 @@ export interface CalendarEventDto {
   date: string
   currency: string
   amount: number
-  convertedAmount: number
+  baseCurrency: string
+  /** Null when no usable rate is available. Keep the original amount visible. */
+  convertedAmount: number | null
+  rateIsStale: boolean
   status: SubscriptionStatus
 }
 
