@@ -1,5 +1,6 @@
 <template>
-  <n-modal :show="show" preset="card" :title="t('tags.budget.title')" :style="modalStyle" @update:show="handleShowChange">
+  <n-modal :show="show" preset="card" :title="t('tags.budget.title')" :style="modalStyle" :closable="!saving" :mask-closable="!saving" :close-on-esc="!saving" @update:show="handleShowChange">
+    <n-alert v-if="changed" type="warning">{{ t('budgets.editorChanged') }}</n-alert>
     <div class="modal-intro">
       {{ t('tags.budget.description') }}
     </div>
@@ -14,6 +15,7 @@
         </div>
         <n-input-number
           v-model:value="draftBudgets[tag.id]"
+          :disabled="saving || changed"
           :min="0"
           :precision="2"
           :placeholder="t('tags.budget.budgetPlaceholder', { currency: baseCurrency })"
@@ -24,9 +26,9 @@
 
     <template #footer>
       <n-space justify="end">
-        <n-button @click="emit('close')">{{ t('common.actions.cancel') }}</n-button>
-        <n-button @click="resetDraft">{{ t('common.actions.reset') }}</n-button>
-        <n-button type="primary" @click="handleSave">{{ t('common.actions.save') }}</n-button>
+        <n-button :disabled="saving" @click="emit('close')">{{ t('common.actions.cancel') }}</n-button>
+        <n-button :disabled="saving || changed" @click="resetDraft">{{ t('common.actions.reset') }}</n-button>
+        <n-button type="primary" :loading="saving" :disabled="saving || changed" @click="handleSave">{{ t('common.actions.save') }}</n-button>
       </n-space>
     </template>
   </n-modal>
@@ -34,12 +36,14 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { NButton, NInput, NInputNumber, NModal, NSpace } from 'naive-ui'
+import { NAlert, NButton, NInput, NInputNumber, NModal, NSpace } from 'naive-ui'
 import { t } from '@/locales'
 import type { Tag } from '@/types/api'
 
 const props = defineProps<{
   show: boolean
+  saving: boolean
+  changed: boolean
   tags: Tag[]
   budgets: Record<string, number>
   baseCurrency: string
@@ -85,10 +89,11 @@ function resetDraft() {
 }
 
 function handleShowChange(value: boolean) {
-  if (!value) emit('close')
+  if (!value && !props.saving) emit('close')
 }
 
 function handleSave() {
+  if (props.saving || props.changed) return
   const nextBudgets: Record<string, number> = {}
   for (const tag of props.tags) {
     const value = draftBudgets[tag.id]

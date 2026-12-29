@@ -28,6 +28,10 @@ function jsonResponse(payload: unknown, status = 200) {
 
 function buildOverview(overrides: Partial<DashboardOverview> = {}): DashboardOverview {
   return {
+    baseCurrency: 'CNY',
+    missingCurrencies: [],
+    unpricedTagBudgets: [],
+    rateIsStale: false,
     activeSubscriptions: 6,
     upcoming7Days: 2,
     upcoming30Days: 4,
@@ -144,6 +148,97 @@ describe('ai summary service', () => {
     expect(result.errorMessage).toContain('AI summary is disabled')
   })
 
+  it('does not generate when the master switch is off even if the summary preference was saved', async () => {
+    const model = vi.fn(async () => jsonResponse({ choices: [{ message: { content: 'unexpected' } }] }))
+    vi.stubGlobal('fetch', model)
+    aiSummaryMocks.getAiConfigMock.mockResolvedValue({
+      ...DEFAULT_AI_CONFIG, enabled: false, dashboardSummaryEnabled: true, apiKey: 'fixture'
+    })
+    for (const request of [getDashboardAiSummary, generateDashboardAiSummary]) {
+      expect(await request()).toMatchObject({ status: 'unconfigured', canGenerate: false, content: null })
+    }
+    expect(model).not.toHaveBeenCalled()
+  })
+
+  it.each([{ enabled: false }, { dashboardSummaryEnabled: false }, { model: 'replacement' }])(
+    'drops an obsolete completion and skips preview after a config change %j', async patch => {
+      const config = { ...DEFAULT_AI_CONFIG, enabled: true, dashboardSummaryEnabled: true, apiKey: 'fixture' }
+      aiSummaryMocks.getAiConfigMock.mockResolvedValue(config)
+      const model = vi.fn(async () => {
+        aiSummaryMocks.getAiConfigMock.mockResolvedValue({ ...config, ...patch })
+        return jsonResponse({ choices: [{ message: { content: 'obsolete completion' } }] })
+      })
+      vi.stubGlobal('fetch', model)
+      expect((await generateDashboardAiSummary()).content).toBeNull()
+      expect((await getDashboardAiSummary()).content).toBeNull()
+      expect(model).toHaveBeenCalledTimes(1)
+    }
+  )
+
+  it('does not send twice when another caller is still reading the same statistics', async () => {
+    const model = vi.fn(async () => jsonResponse({ choices: [{ message: { content: 'first' } }] }))
+    vi.stubGlobal('fetch', model)
+    let release!: () => void
+    let started!: () => void
+    const waiting = new Promise<void>(resolve => { started = resolve })
+    const hold = new Promise<void>(resolve => { release = resolve })
+    aiSummaryMocks.getOverviewStatisticsMock.mockImplementationOnce(async () => {
+      started()
+      await hold
+      return buildOverview()
+    })
+    const slow = generateDashboardAiSummary()
+    await waiting
+    expect((await generateDashboardAiSummary()).content).toBe('first')
+    release()
+    expect((await slow).content).toBe('first')
+    expect(model).toHaveBeenCalledTimes(2)
+    await generateDashboardAiSummary()
+    expect(model).toHaveBeenCalledTimes(4)
+  })
+
+  it('rechecks settings before returning a cached report after a slow statistics query', async () => {
+    const model = vi.fn(async () => jsonResponse({ choices: [{ message: { content: 'previous' } }] }))
+    vi.stubGlobal('fetch', model)
+    await generateDashboardAiSummary()
+    aiSummaryMocks.getOverviewStatisticsMock.mockImplementationOnce(async () => {
+      aiSummaryMocks.getAiConfigMock.mockResolvedValue({ ...DEFAULT_AI_CONFIG, enabled: false })
+      return buildOverview()
+    })
+    expect(await getDashboardAiSummary()).toMatchObject({ canGenerate: false, content: null, previewContent: null })
+  })
+
+  it('cancels an obsolete request without blocking the replacement or publishing a late reply', async () => {
+    let started!: () => void
+    let release!: () => void
+    const waiting = new Promise<void>(resolve => { started = resolve })
+    const hold = new Promise<void>(resolve => { release = resolve })
+    let oldSignal: AbortSignal | undefined
+    const model = vi.fn(async (_url: string, options: RequestInit) => {
+      const name = JSON.parse(String(options.body)).model
+      if (name !== 'replacement') {
+        oldSignal = options.signal ?? undefined
+        started()
+        await hold
+      }
+      return jsonResponse({ choices: [{ message: { content: name } }] })
+    })
+    vi.stubGlobal('fetch', model)
+    const old = generateDashboardAiSummary('zh-CN')
+    await waiting
+    expect((await generateDashboardAiSummary('en-US')).status).toBe('generating')
+    aiSummaryMocks.getAiConfigMock.mockResolvedValue({
+      ...DEFAULT_AI_CONFIG, enabled: true, dashboardSummaryEnabled: true, model: 'replacement', apiKey: 'fixture'
+    })
+    const fresh = await generateDashboardAiSummary('en-US')
+    release()
+    expect((await old).content).toBeNull()
+    expect(oldSignal?.aborted).toBe(true)
+    expect(fresh.content).toBe('replacement')
+    expect((await getDashboardAiSummary('en-US')).content).toBe('replacement')
+    expect(model).toHaveBeenCalledTimes(3)
+  })
+
   it('generates markdown summary and caches latest result in memory', async () => {
     const fetchMock = vi.fn(async () =>
       jsonResponse({
@@ -171,6 +266,24 @@ describe('ai summary service', () => {
     expect(cached.previewContent).toBe(generated.previewContent)
     expect(fetchMock).toHaveBeenCalledTimes(2)
   })
+
+  it.each([{ missingCurrencies: ['USD'] }, { rateIsStale: true }])(
+    'does not expose old conclusions or send requests while quotes are unreliable %j', async patch => {
+      const model = vi.fn(async () => jsonResponse({ choices: [{ message: { content: 'older report' } }] }))
+      vi.stubGlobal('fetch', model)
+      expect((await generateDashboardAiSummary()).content).toBe('older report')
+      aiSummaryMocks.getOverviewStatisticsMock.mockResolvedValue(buildOverview(patch))
+      for (const request of [getDashboardAiSummary, generateDashboardAiSummary]) {
+        expect(await request()).toMatchObject({
+          canGenerate: false, needsGeneration: false, content: null, previewContent: null,
+          errorMessage: expect.stringMatching(/exchange rate/i)
+        })
+      }
+      expect(model).toHaveBeenCalledTimes(2)
+      aiSummaryMocks.getOverviewStatisticsMock.mockResolvedValue(buildOverview())
+      expect((await getDashboardAiSummary()).canGenerate).toBe(true)
+    }
+  )
 
   it('reuses cache when source data hash has not changed', async () => {
     const fetchMock = vi.fn(async () =>
@@ -429,7 +542,7 @@ describe('ai summary service', () => {
           { date: '2026-05-03', count: 0, amount: 0 },
           ...Array.from({ length: 12 }, (_, index) => ({ date: `2026-05-${String(index + 4).padStart(2, '0')}`, count: 1, amount: index + 1 }))
         ],
-        tagBudgetUsage: Array.from({ length: 10 }, (_, index) => ({
+        tagBudgetUsage: [...Array.from({ length: 10 }, (_, index) => ({
           tagId: `tb-${index}`,
           name: `tag-budget-${index}`,
           budget: 100,
@@ -438,7 +551,10 @@ describe('ai summary service', () => {
           remaining: 10 + index,
           overBudget: 0,
           status: 'warning' as const
-        }))
+        })), {
+          tagId: 'zero', name: 'Zero', budget: 0, spent: 50, ratio: null,
+          remaining: 0, overBudget: 50, status: 'over'
+        }]
       })
     )
 
@@ -455,5 +571,6 @@ describe('ai summary service', () => {
     expect(payload.topSubscriptionsByMonthlyCost).toHaveLength(6)
     expect(payload.upcomingByDayNonZero).toHaveLength(10)
     expect(payload.tagBudgetUsageTop).toHaveLength(6)
+    expect(payload.tagBudgetUsageTop[0]).toMatchObject({ tagId: 'zero', ratio: null, status: 'over' })
   })
 })

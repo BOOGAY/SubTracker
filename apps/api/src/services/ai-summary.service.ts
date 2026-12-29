@@ -3,18 +3,9 @@ import { formatAiSummaryPreviewText, getDefaultAiDashboardSummaryPreviewPrompt, 
 import { ensureAiSummaryConfig } from './ai.service'
 import { getOverviewStatistics } from './statistics.service'
 import { getAiConfig, getResolvedAppLocale } from './settings.service'
+import { compareBudgetUsage } from '../utils/budget-priority'
 
-type CachedDashboardSummary = {
-  scope: 'dashboard-overview'
-  status: AiDashboardSummaryDto['status']
-  content: string | null
-  previewContent: string | null
-  errorMessage: string | null
-  generatedAt: string | null
-  updatedAt: string | null
-  generatedLocale: AppLocale | null
-  sourceDataHash: string | null
-}
+type SummaryConfig = Awaited<ReturnType<typeof getAiConfig>>
 
 type ChatCompletionPayload = {
   choices?: Array<{
@@ -26,19 +17,12 @@ type ChatCompletionPayload = {
 
 const DASHBOARD_SUMMARY_SCOPE = 'dashboard-overview' as const
 
-let dashboardSummaryCache: CachedDashboardSummary = {
-  scope: DASHBOARD_SUMMARY_SCOPE,
-  status: 'idle',
-  content: null,
-  previewContent: null,
-  errorMessage: null,
-  generatedAt: null,
-  updatedAt: null,
-  generatedLocale: null,
-  sourceDataHash: null
-}
-
-let inflightGeneratePromise: Promise<AiDashboardSummaryDto> | null = null
+let cachedSummary: AiDashboardSummaryDto | null = null
+let inFlight: {
+  source: SummarySource
+  controller: AbortController
+  promise: Promise<AiDashboardSummaryDto>
+} | null = null
 
 function inferUnconfiguredMessage(aiConfig: Awaited<ReturnType<typeof getAiConfig>>, locale: AppLocale) {
   if (!aiConfig.dashboardSummaryEnabled) return getMessage(locale, 'api.errors.ai.summaryDisabled')
@@ -92,7 +76,7 @@ function buildSummaryInput(overview: DashboardOverview) {
     .filter((item) => item.value > 0)
     .sort((a, b) => b.value - a.value || a.name.localeCompare(b.name, 'zh-CN'))
     .slice(0, 6)
-  const renewalModeDistribution = overview.renewalModeDistribution.filter((item) => item.count > 0 || item.amount > 0)
+  const renewalModeDistribution = overview.renewalModeDistribution.filter((item) => item.count > 0 || (item.amount ?? 0) > 0)
   const currencyDistribution = overview.currencyDistribution
     .filter((item) => item.amount > 0)
     .sort((a, b) => b.amount - a.amount || a.currency.localeCompare(b.currency, 'en'))
@@ -100,15 +84,16 @@ function buildSummaryInput(overview: DashboardOverview) {
   const upcomingRenewalsTop = overview.upcomingRenewals.slice(0, 6)
   const topSubscriptionsByMonthlyCost = overview.topSubscriptionsByMonthlyCost.slice(0, 6)
   const upcomingByDayNonZero = overview.upcomingByDay
-    .filter((item) => item.count > 0 || item.amount > 0)
+    .filter((item) => item.count > 0 || (item.amount ?? 0) > 0)
     .slice(0, 10)
   const tagBudgetUsageTop = (overview.tagBudgetUsage ?? [])
     .filter((item) => (item.ratio ?? 0) > 0 || item.spent > 0)
-    .sort((a, b) => (b.ratio ?? 0) - (a.ratio ?? 0) || b.spent - a.spent)
+    .sort(compareBudgetUsage)
     .slice(0, 6)
 
   return {
     summary: {
+      baseCurrency: overview.baseCurrency,
       activeSubscriptions: overview.activeSubscriptions,
       upcoming7Days: overview.upcoming7Days,
       upcoming30Days: overview.upcoming30Days,
@@ -132,59 +117,75 @@ function buildSummaryInput(overview: DashboardOverview) {
   }
 }
 
-function hashSummaryInput(input: ReturnType<typeof buildSummaryInput>) {
-  return crypto.createHash('sha256').update(JSON.stringify(input)).digest('hex')
-}
-
-function canGenerateSummary(aiConfig: Awaited<ReturnType<typeof getAiConfig>>) {
-  try {
-    ensureAiSummaryConfig(aiConfig)
-    return true
-  } catch {
-    return false
-  }
-}
-
-function buildSummaryResponse(params: {
-  currentHash: string | null
-  canGenerate: boolean
-  fromCache: boolean
+type SummarySource = {
+  config: SummaryConfig
   locale: AppLocale
-}): AiDashboardSummaryDto {
-  const hasContent = Boolean(dashboardSummaryCache.content?.trim())
-  const hashMatches = Boolean(params.currentHash && dashboardSummaryCache.sourceDataHash === params.currentHash)
-  const localeMatches = dashboardSummaryCache.generatedLocale === params.locale
-  const isFailed = dashboardSummaryCache.status === 'failed'
-  const isUnconfigured = dashboardSummaryCache.status === 'unconfigured'
+  input: ReturnType<typeof buildSummaryInput>
+  hash: string
+}
 
+function emptySummary(status: AiDashboardSummaryDto['status'], errorMessage: string | null = null): AiDashboardSummaryDto {
   return {
-    scope: DASHBOARD_SUMMARY_SCOPE,
-    status: dashboardSummaryCache.status,
-    content: dashboardSummaryCache.content,
-    previewContent: dashboardSummaryCache.previewContent,
-    errorMessage: dashboardSummaryCache.errorMessage,
-    generatedAt: dashboardSummaryCache.generatedAt,
-    updatedAt: dashboardSummaryCache.updatedAt,
-    generatedLocale: dashboardSummaryCache.generatedLocale,
-    sourceDataHash: dashboardSummaryCache.sourceDataHash,
-    fromCache: params.fromCache,
-    isStale: hasContent ? !hashMatches : false,
-    canGenerate: params.canGenerate,
-    needsGeneration: params.canGenerate && (!hasContent || !hashMatches || !localeMatches || isFailed || isUnconfigured)
+    scope: DASHBOARD_SUMMARY_SCOPE, status, errorMessage,
+    content: null, previewContent: null, generatedAt: null, updatedAt: null,
+    generatedLocale: null, sourceDataHash: null, fromCache: false, isStale: false,
+    canGenerate: status === 'idle', needsGeneration: status === 'idle'
   }
 }
 
-function setCacheState(next: Partial<CachedDashboardSummary>) {
-  const now = new Date().toISOString()
-  dashboardSummaryCache = {
-    ...dashboardSummaryCache,
-    ...next,
-    updatedAt: now
+function checkConfiguration(config: SummaryConfig, locale: AppLocale) {
+  try {
+    ensureAiSummaryConfig(config, locale)
+    return null
+  } catch {
+    return emptySummary('unconfigured', inferUnconfiguredMessage(config, locale))
   }
 }
 
+function sameModel(a: SummaryConfig, b: SummaryConfig) {
+  return a.enabled === b.enabled && a.dashboardSummaryEnabled === b.dashboardSummaryEnabled &&
+    a.apiKey === b.apiKey && a.baseUrl === b.baseUrl && a.model === b.model &&
+    a.dashboardSummaryPromptTemplate === b.dashboardSummaryPromptTemplate
+}
+
+// Stop waiting for a replaced model. The remote service may already have
+// processed the original request, so also discard any late completion.
+function retireObsoleteRequest(config: SummaryConfig) {
+  if (!inFlight || sameModel(inFlight.source.config, config)) return
+  inFlight.controller.abort()
+  inFlight = null
+}
+
+async function readSource(requestedLocale?: AppLocale): Promise<SummarySource | AiDashboardSummaryDto> {
+  const [config, locale] = await Promise.all([getAiConfig(), requestedLocale ?? getResolvedAppLocale()])
+  retireObsoleteRequest(config)
+  const blocked = checkConfiguration(config, locale)
+  if (blocked) return blocked
+  const overview = await getOverviewStatistics()
+  const latest = await getAiConfig()
+  retireObsoleteRequest(latest)
+  if (!sameModel(config, latest)) return checkConfiguration(latest, locale) ?? emptySummary('idle')
+  if (overview.missingCurrencies.length || overview.rateIsStale) {
+    return emptySummary('failed', getMessage(locale, 'api.errors.ai.summaryRatesUnavailable'))
+  }
+
+  const input = buildSummaryInput(overview)
+  const hash = crypto.createHash('sha256')
+    .update(JSON.stringify([input, config.baseUrl, config.model, config.dashboardSummaryPromptTemplate]))
+    .digest('hex')
+  return { config, locale, input, hash }
+}
+
+// A slow rate lookup or model request can outlive the user's settings.
+// Never submit another request using a disabled or replaced configuration.
+async function changedConfiguration(source: SummarySource, signal: AbortSignal) {
+  const current = await getAiConfig()
+  if (!signal.aborted && sameModel(source.config, current)) return null
+  return checkConfiguration(current, source.locale) ?? emptySummary('idle')
+}
 
 async function requestDashboardSummaryPreviewMarkdown(params: {
+  signal: AbortSignal
   baseUrl: string
   apiKey: string
   model: string
@@ -218,7 +219,7 @@ async function requestDashboardSummaryPreviewMarkdown(params: {
           }
         ]
       }),
-      signal: controller.signal
+      signal: AbortSignal.any([controller.signal, params.signal])
     })
 
     if (!response.ok) {
@@ -242,6 +243,7 @@ async function requestDashboardSummaryPreviewMarkdown(params: {
 }
 
 async function requestDashboardSummaryMarkdown(params: {
+  signal: AbortSignal
   baseUrl: string
   apiKey: string
   model: string
@@ -276,7 +278,7 @@ async function requestDashboardSummaryMarkdown(params: {
           }
         ]
       }),
-      signal: controller.signal
+      signal: AbortSignal.any([controller.signal, params.signal])
     })
 
     if (!response.ok) {
@@ -300,184 +302,104 @@ async function requestDashboardSummaryMarkdown(params: {
 }
 
 export async function getDashboardAiSummary(locale?: AppLocale): Promise<AiDashboardSummaryDto> {
-  const [aiConfig, overview] = await Promise.all([getAiConfig(), getOverviewStatistics()])
-  const resolvedLocale = locale ?? (await getResolvedAppLocale())
-  const summaryInput = buildSummaryInput(overview)
-  const currentHash = hashSummaryInput(summaryInput)
-  const canGenerate = canGenerateSummary(aiConfig)
+  const source = await readSource(locale)
+  if ('status' in source) return source
+  if (inFlight) return emptySummary('generating')
+  if (!cachedSummary) return emptySummary('idle')
 
-  if (!canGenerate) {
-    setCacheState({
-      status: 'unconfigured',
-      content: null,
-      previewContent: null,
-      errorMessage: inferUnconfiguredMessage(aiConfig, resolvedLocale),
-      generatedLocale: null,
-      sourceDataHash: currentHash,
-      generatedAt: null
-    })
-    return buildSummaryResponse({
-      currentHash,
-      canGenerate: false,
-      fromCache: true,
-      locale: resolvedLocale
-    })
-  }
-
-  if (dashboardSummaryCache.status === 'generating' && inflightGeneratePromise) {
-    return buildSummaryResponse({
-      currentHash,
-      canGenerate: true,
-      fromCache: true,
-      locale: resolvedLocale
-    })
-  }
-
-  return buildSummaryResponse({
-    currentHash,
-    canGenerate: true,
+  const stale = cachedSummary.sourceDataHash !== source.hash || cachedSummary.generatedLocale !== source.locale
+  if (stale && cachedSummary.status === 'failed') return emptySummary('idle')
+  return {
+    ...cachedSummary,
     fromCache: true,
-    locale: resolvedLocale
-  })
+    isStale: stale,
+    needsGeneration: stale || cachedSummary.status === 'failed',
+    content: stale ? null : cachedSummary.content,
+    previewContent: stale ? null : cachedSummary.previewContent,
+    generatedAt: stale ? null : cachedSummary.generatedAt
+  }
+}
+
+async function generate(source: SummarySource, signal: AbortSignal): Promise<AiDashboardSummaryDto> {
+  const { config, locale, input, hash } = source
+  const connection = {
+    signal,
+    baseUrl: config.baseUrl,
+    apiKey: config.apiKey,
+    model: config.model,
+    timeoutMs: config.timeoutMs,
+    locale
+  }
+  try {
+    const markdown = await requestDashboardSummaryMarkdown({
+      ...connection, promptTemplate: config.dashboardSummaryPromptTemplate, input
+    })
+    const beforePreview = await changedConfiguration(source, signal)
+    if (beforePreview) return beforePreview
+    const preview = await requestDashboardSummaryPreviewMarkdown({
+      ...connection, summaryMarkdown: markdown
+    }).catch(() => formatAiSummaryPreviewText(markdown))
+    const beforePublish = await changedConfiguration(source, signal)
+    if (beforePublish) return beforePublish
+
+    const now = new Date().toISOString()
+    cachedSummary = {
+      ...emptySummary('success'),
+      content: markdown,
+      previewContent: formatAiSummaryPreviewText(preview),
+      generatedAt: now,
+      updatedAt: now,
+      generatedLocale: locale,
+      sourceDataHash: hash,
+      canGenerate: true
+    }
+    logAiSummary('persist:success', { contentLength: markdown.length, previewLength: preview.length })
+  } catch (error) {
+    const obsolete = await changedConfiguration(source, signal)
+    if (obsolete) return obsolete
+    const message = error instanceof Error ? error.message : getMessage(locale, 'api.errors.ai.summaryGenerateFailed')
+    cachedSummary = {
+      ...emptySummary('failed', message),
+      updatedAt: new Date().toISOString(),
+      generatedLocale: locale,
+      sourceDataHash: hash,
+      canGenerate: true,
+      needsGeneration: true
+    }
+    logAiSummary('generate:failed')
+  }
+  return cachedSummary
 }
 
 export async function generateDashboardAiSummary(locale?: AppLocale): Promise<AiDashboardSummaryDto> {
-  if (inflightGeneratePromise) {
-    return inflightGeneratePromise
+  const atStart = cachedSummary
+  const source = await readSource(locale)
+  if ('status' in source) return source
+  if (inFlight) {
+    const running = inFlight.source
+    return running.hash === source.hash && running.locale === source.locale && sameModel(running.config, source.config)
+      ? inFlight.promise
+      : emptySummary('generating')
   }
 
-  inflightGeneratePromise = (async () => {
-    const [aiConfig, overview] = await Promise.all([getAiConfig(), getOverviewStatistics()])
-    const resolvedLocale = locale ?? (await getResolvedAppLocale())
-    const summaryInput = buildSummaryInput(overview)
-    const currentHash = hashSummaryInput(summaryInput)
-    const canGenerate = canGenerateSummary(aiConfig)
-
-    logAiSummary('generate:start', {
-      canGenerate,
-      activeSubscriptions: overview.activeSubscriptions,
-      upcoming30Days: overview.upcoming30Days,
-      monthlyEstimatedBase: overview.monthlyEstimatedBase,
-      sourceDataHash: currentHash
-    })
-
-    if (!canGenerate) {
-      setCacheState({
-        status: 'unconfigured',
-        content: null,
-        previewContent: null,
-        errorMessage: inferUnconfiguredMessage(aiConfig, resolvedLocale),
-        generatedLocale: null,
-        sourceDataHash: currentHash,
-        generatedAt: null
-      })
-      logAiSummary('generate:unconfigured')
-      return buildSummaryResponse({
-        currentHash,
-        canGenerate: false,
-        fromCache: false,
-        locale: resolvedLocale
-      })
-    }
-
-    setCacheState({
-      status: 'generating',
-      errorMessage: null,
-      sourceDataHash: currentHash
-    })
-
-    try {
-      logAiSummary('model:request', {
-        model: aiConfig.model,
-        providerName: aiConfig.providerName
-      })
-
-      const markdown = await requestDashboardSummaryMarkdown({
-        baseUrl: aiConfig.baseUrl,
-        apiKey: aiConfig.apiKey,
-        model: aiConfig.model,
-        timeoutMs: aiConfig.timeoutMs,
-        promptTemplate: aiConfig.dashboardSummaryPromptTemplate,
-        input: summaryInput,
-        locale: resolvedLocale
-      })
-
-      const previewMarkdown = await requestDashboardSummaryPreviewMarkdown({
-        baseUrl: aiConfig.baseUrl,
-        apiKey: aiConfig.apiKey,
-        model: aiConfig.model,
-        timeoutMs: aiConfig.timeoutMs,
-        summaryMarkdown: markdown,
-        locale: resolvedLocale
-      }).catch(() => formatAiSummaryPreviewText(markdown))
-
-      const now = new Date().toISOString()
-      dashboardSummaryCache = {
-        scope: DASHBOARD_SUMMARY_SCOPE,
-        status: 'success',
-        content: markdown,
-        previewContent: formatAiSummaryPreviewText(previewMarkdown),
-        errorMessage: null,
-        generatedAt: now,
-        updatedAt: now,
-        generatedLocale: resolvedLocale,
-        sourceDataHash: currentHash
-      }
-
-      logAiSummary('persist:success', {
-        sourceDataHash: currentHash,
-        contentLength: markdown.length,
-        previewLength: previewMarkdown.length
-      })
-
-      return buildSummaryResponse({
-        currentHash,
-        canGenerate: true,
-        fromCache: false,
-        locale: resolvedLocale
-      })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : getMessage(resolvedLocale, 'api.errors.ai.summaryGenerateFailed')
-      setCacheState({
-        status: 'failed',
-        content: null,
-        previewContent: null,
-        errorMessage: message,
-        generatedLocale: null,
-        sourceDataHash: currentHash,
-        generatedAt: null
-      })
-      logAiSummary('generate:failed', {
-        sourceDataHash: currentHash,
-        error: message
-      })
-      return buildSummaryResponse({
-        currentHash,
-        canGenerate: true,
-        fromCache: false,
-        locale: resolvedLocale
-      })
-    }
-  })()
-
+  // Another call may have started and finished while this one was reading
+  // statistics. A later explicit regenerate still starts a fresh request.
+  if (cachedSummary && cachedSummary !== atStart && cachedSummary.sourceDataHash === source.hash &&
+      cachedSummary.generatedLocale === source.locale) {
+    return { ...cachedSummary, fromCache: true }
+  }
+  const controller = new AbortController()
+  const task = { source, controller, promise: generate(source, controller.signal) }
+  inFlight = task
   try {
-    return await inflightGeneratePromise
+    return await task.promise
   } finally {
-    inflightGeneratePromise = null
+    if (inFlight === task) inFlight = null
   }
 }
 
 export function resetDashboardAiSummaryCacheForTests() {
-  dashboardSummaryCache = {
-    scope: DASHBOARD_SUMMARY_SCOPE,
-    status: 'idle',
-    content: null,
-    previewContent: null,
-    errorMessage: null,
-    generatedAt: null,
-    updatedAt: null,
-    generatedLocale: null,
-    sourceDataHash: null
-  }
-  inflightGeneratePromise = null
+  inFlight?.controller.abort()
+  cachedSummary = null
+  inFlight = null
 }

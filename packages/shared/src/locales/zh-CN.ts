@@ -556,6 +556,8 @@ export default {
     }
   },
   budgets: {
+    editorUnavailable: '预算设置或标签未能同步，暂时无法编辑。请刷新后再试。',
+    editorChanged: '编辑期间预算或标签发生变化。请关闭窗口，刷新后重新编辑。',
     page: {
       title: '预算统计',
       subtitle: '查看总预算使用情况与标签月预算分析'
@@ -642,6 +644,11 @@ export default {
     }
   },
   statistics: {
+    missingRates: '暂时无法将 {currencies} 折算为 {baseCurrency}。受影响的合计、预算使用率和排名暂不显示，请在系统设置中刷新汇率。',
+    retainedRates: '部分金额按上次有效汇率估算，请在系统设置中刷新汇率。',
+    unpricedTags: '暂时无法计算这些标签的预算使用率：{names}。',
+    waitingForRates: '待汇率更新',
+    refreshFailed: '统计刷新失败，当前显示上次加载的数据。',
     page: {
       title: '费用统计',
       subtitle: '从趋势、结构和风险三个维度分析订阅支出'
@@ -1416,6 +1423,7 @@ export default {
         summaryPreviewRequestFailed: 'AI 摘要提炼失败',
         summaryPreviewEmpty: 'AI 摘要提炼返回空内容',
         summaryFetchFailed: '获取 AI 总结失败',
+        summaryRatesUnavailable: '汇率缺失或已过期，暂时无法生成可靠的总结。请先刷新汇率。',
         summaryGenerateFailed: '生成 AI 总结失败'
       },
       notifications: {

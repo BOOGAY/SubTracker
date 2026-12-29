@@ -106,85 +106,13 @@ export interface SubscriptionDetail extends Subscription {
   remainingValueCurrency: string
 }
 
-export interface TagBudgetUsage {
-  tagId: string
-  name: string
-  budget: number
-  spent: number
-  ratio: number | null
-  remaining: number
-  overBudget: number
-  status: 'normal' | 'warning' | 'over'
-}
-
-export interface BudgetSummaryEntry {
-  spent: number
-  budget: number | null
-  ratio: number | null
-  overBudget: number
-  status: 'normal' | 'warning' | 'over'
-}
-
-export interface BudgetSummary {
-  monthly: BudgetSummaryEntry
-  yearly: BudgetSummaryEntry
-}
-
-export interface TagBudgetSummary {
-  configuredCount: number
-  warningCount: number
-  overBudgetCount: number
-  topTags: TagBudgetUsage[]
-}
-
-export interface BudgetStatistics {
-  enabledTagBudgets: boolean
-  budgetSummary: BudgetSummary
-  tagBudgetSummary: TagBudgetSummary | null
-  tagBudgetUsage: TagBudgetUsage[]
-}
-
-export interface StatisticsOverview {
-  activeSubscriptions: number
-  upcoming7Days: number
-  upcoming30Days: number
-  monthlyEstimatedBase: number
-  yearlyEstimatedBase: number
-  monthlyBudgetBase?: number | null
-  yearlyBudgetBase?: number | null
-  monthlyBudgetUsageRatio?: number | null
-  yearlyBudgetUsageRatio?: number | null
-  tagSpend: Array<{ name: string; value: number }>
-  monthlyTrend: Array<{ month: string; amount: number }>
-  monthlyTrendMeta: {
-    mode: 'projected'
-    months: number
-  }
-  budgetSummary: BudgetSummary
-  tagBudgetSummary?: TagBudgetSummary | null
-  statusDistribution: Array<{ status: SubscriptionStatus; count: number }>
-  renewalModeDistribution: Array<{ autoRenew: boolean; count: number; amount: number }>
-  upcomingByDay: Array<{ date: string; count: number; amount: number }>
-  tagBudgetUsage?: TagBudgetUsage[]
-  currencyDistribution: Array<{ currency: string; amount: number }>
-  topSubscriptionsByMonthlyCost: Array<{
-    id: string
-    name: string
-    amount: number
-    currency: string
-    monthlyAmountBase: number
-    baseCurrency: string
-  }>
-  upcomingRenewals: Array<{
-    id: string
-    name: string
-    nextRenewalDate: string
-    amount: number
-    currency: string
-    convertedAmount: number
-    status: SubscriptionStatus
-  }>
-}
+// Keep reports in sync with the API, including partially priced periods.
+export type StatisticsOverview = import('@subtracker/shared').DashboardOverview
+export type BudgetStatistics = import('@subtracker/shared').BudgetStatisticsDto
+export type TagBudgetUsage = BudgetStatistics['tagBudgetUsage'][number]
+export type BudgetSummary = NonNullable<BudgetStatistics['budgetSummary']>
+export type BudgetSummaryEntry = BudgetSummary['monthly']
+export type TagBudgetSummary = NonNullable<BudgetStatistics['tagBudgetSummary']>
 
 export type CalendarEvent = import('@subtracker/shared').CalendarEventDto
 

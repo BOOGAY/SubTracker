@@ -682,18 +682,26 @@ export interface AppLocaleResponseDto {
   locale: AppLocale
 }
 
-export interface DashboardOverview {
+export interface ReportPricing {
+  baseCurrency: string
+  missingCurrencies: string[]
+  rateIsStale: boolean
+  /** Configured tags excluded from usage and rankings until prices recover. */
+  unpricedTagBudgets: Array<{ tagId: string; name: string; budget: number }>
+}
+
+export interface DashboardOverview extends ReportPricing {
   activeSubscriptions: number
   upcoming7Days: number
   upcoming30Days: number
-  monthlyEstimatedBase: number
-  yearlyEstimatedBase: number
+  monthlyEstimatedBase: number | null
+  yearlyEstimatedBase: number | null
   monthlyBudgetBase?: number | null
   yearlyBudgetBase?: number | null
   monthlyBudgetUsageRatio?: number | null
   yearlyBudgetUsageRatio?: number | null
   tagSpend: Array<{ name: string; value: number }>
-  monthlyTrend: Array<{ month: string; amount: number }>
+  monthlyTrend: Array<{ month: string; amount: number | null }>
   monthlyTrendMeta: {
     mode: 'projected'
     months: number
@@ -713,11 +721,11 @@ export interface DashboardOverview {
       overBudget: number
       status: 'normal' | 'warning' | 'over'
     }
-  }
+  } | null
   tagBudgetSummary?: {
     configuredCount: number
-    warningCount: number
-    overBudgetCount: number
+    warningCount: number | null
+    overBudgetCount: number | null
     topTags: Array<{
       tagId: string
       name: string
@@ -730,8 +738,8 @@ export interface DashboardOverview {
     }>
   } | null
   statusDistribution: Array<{ status: SubscriptionStatus; count: number }>
-  renewalModeDistribution: Array<{ autoRenew: boolean; count: number; amount: number }>
-  upcomingByDay: Array<{ date: string; count: number; amount: number }>
+  renewalModeDistribution: Array<{ autoRenew: boolean; count: number; amount: number | null }>
+  upcomingByDay: Array<{ date: string; count: number; amount: number | null }>
   tagBudgetUsage?: Array<{
     tagId: string
     name: string
@@ -757,13 +765,15 @@ export interface DashboardOverview {
     nextRenewalDate: string
     amount: number
     currency: string
-    convertedAmount: number
+    convertedAmount: number | null
     status: SubscriptionStatus
   }>
 }
 
-export interface BudgetStatisticsDto {
+export interface BudgetStatisticsDto extends ReportPricing {
   enabledTagBudgets: boolean
+  monthlyBudgetBase: number | null
+  yearlyBudgetBase: number | null
   budgetSummary: DashboardOverview['budgetSummary']
   tagBudgetSummary: DashboardOverview['tagBudgetSummary']
   tagBudgetUsage: NonNullable<DashboardOverview['tagBudgetUsage']>

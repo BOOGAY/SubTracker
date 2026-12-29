@@ -23,6 +23,8 @@ beforeAll(async () => {
   await subscriptionRoutes(app)
   const { calendarRoutes } = await import('../../src/routes/calendar')
   await calendarRoutes(app)
+  const { statisticsRoutes } = await import('../../src/routes/statistics')
+  await statisticsRoutes(app)
 }, 30000)
 
 beforeEach(async () => {
@@ -99,6 +101,93 @@ describe('calendar pricing and availability', () => {
     await db.exchangeRateSnapshot.create({ data: previous })
     provider.mockRejectedValue(new Error('offline'))
     expect(await events()).toMatchObject([{ currency: 'USD', convertedAmount: 100, rateIsStale: true }])
+  })
+})
+
+describe('statistics with unavailable quotes', () => {
+  const today = new Date().toISOString().slice(0, 10)
+  function add(currency: string, amount: number, status: 'active' | 'paused' | 'expired' = 'active', date = today) {
+    return db.subscription.create({ data: {
+      id: currency, name: currency, currency, amount, status,
+      billingIntervalUnit: 'month', billingIntervalCount: 1, autoRenew: currency === 'CNY',
+      startDate: new Date('2025-01-01T00:00:00Z'), nextRenewalDate: new Date(date)
+    } })
+  }
+  async function report(path = 'overview') {
+    const response = await app.inject({ method: 'GET', url: '/statistics/' + path })
+    expect(response.statusCode, response.body).toBe(200)
+    return response.json().data
+  }
+
+  it('needs no provider for empty, local, paused, free and out-of-range expired prices', async () => {
+    provider.mockRejectedValue(new Error('offline'))
+    expect(await report()).toMatchObject({ activeSubscriptions: 0, monthlyEstimatedBase: 0 })
+    await add('CNY', 5)
+    await add('USD', 0)
+    await add('EUR', 7, 'paused')
+    await add('CAD', 7, 'expired', '2099-01-01')
+    expect(await report()).toMatchObject({
+      baseCurrency: 'CNY', missingCurrencies: [], rateIsStale: false, monthlyEstimatedBase: 5, activeSubscriptions: 2
+    })
+    expect(await report('budgets')).toMatchObject({ budgetSummary: { monthly: { spent: 5 } } })
+    expect(provider).not.toHaveBeenCalled()
+  })
+
+  it('does not request missing prices for legacy invalid cycles excluded from estimates', async () => {
+    await add('CNY', 5)
+    await add('USD', 17, 'active', '2099-01-01')
+    await db.subscription.update({ where: { id: 'USD' }, data: { billingIntervalCount: 0 } })
+    provider.mockRejectedValue(new Error('offline'))
+    expect(await report('budgets')).toMatchObject({ missingCurrencies: [], budgetSummary: { monthly: { spent: 5 } } })
+    expect(await report()).toMatchObject({ activeSubscriptions: 2, missingCurrencies: [], monthlyEstimatedBase: 5 })
+    expect(provider).not.toHaveBeenCalled()
+  })
+
+  it('keeps counts and originals without adding partial totals, then recovers', async () => {
+    await add('USD', 3)
+    await add('CNY', 5)
+    provider.mockRejectedValue(new Error('offline'))
+    const overview = await report()
+    expect(overview).toMatchObject({
+      activeSubscriptions: 2, upcoming7Days: 2, upcoming30Days: 2, baseCurrency: 'CNY',
+      monthlyEstimatedBase: null, yearlyEstimatedBase: null, monthlyBudgetUsageRatio: null,
+      budgetSummary: null, topSubscriptionsByMonthlyCost: [], tagSpend: [],
+      missingCurrencies: ['USD'], rateIsStale: false,
+      renewalModeDistribution: [{ count: 1, amount: 5 }, { count: 1, amount: null }]
+    })
+    expect(overview.upcomingRenewals).toContainEqual(expect.objectContaining({ currency: 'USD', amount: 3, convertedAmount: null }))
+    expect(overview.currencyDistribution).toContainEqual({ currency: 'CNY', amount: 5 })
+    expect(overview.upcomingByDay[0]).toEqual({ date: today, count: 2, amount: null })
+    expect(overview.upcomingByDay[1]).toMatchObject({ count: 0, amount: 0 })
+    expect(overview.monthlyTrend[0].amount).toBeNull()
+    expect(provider).toHaveBeenCalledOnce()
+    expect(await report('budgets')).toMatchObject({ budgetSummary: null, missingCurrencies: ['USD'] })
+    provider.mockResolvedValueOnce(Response.json({ rates: { USD: 0.125 } }))
+    await refresh()
+    expect(await report()).toMatchObject({
+      monthlyEstimatedBase: 29, yearlyEstimatedBase: 348, missingCurrencies: [], rateIsStale: false
+    })
+    expect(await db.paymentRecord.count()).toBe(0)
+  })
+
+  it('isolates projection gaps from active budgets and identifies stale estimates', async () => {
+    await add('USD', 14, 'expired')
+    await add('CNY', 5)
+    provider.mockRejectedValue(new Error('offline'))
+    expect(await report('budgets')).toMatchObject({
+      budgetSummary: { monthly: { spent: 5 } }, missingCurrencies: [], rateIsStale: false
+    })
+    expect(provider).not.toHaveBeenCalled()
+    const incomplete = await report()
+    expect(incomplete).toMatchObject({
+      monthlyEstimatedBase: 5, budgetSummary: { monthly: { spent: 5 } }, missingCurrencies: ['USD']
+    })
+    expect(incomplete.upcomingByDay[0]).toMatchObject({ count: 2, amount: null })
+    await db.exchangeRateSnapshot.create({ data: previous })
+    const stale = await report()
+    expect(stale).toMatchObject({ monthlyEstimatedBase: 5, missingCurrencies: [], rateIsStale: true })
+    expect(stale.upcomingByDay[0]).toMatchObject({ count: 2, amount: 105 })
+    expect(provider).toHaveBeenCalledTimes(2)
   })
 })
 

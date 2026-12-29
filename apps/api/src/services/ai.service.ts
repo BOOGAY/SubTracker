@@ -54,7 +54,7 @@ export function ensureAiSummaryConfig(aiConfig: AiSettings, locale: AppLocale = 
     throw new Error(getMessage(locale, 'api.errors.ai.summaryDisabled'))
   }
 
-  ensureAiConfig(aiConfig, { requireEnabled: false, featureKey: 'summary', locale })
+  ensureAiConfig(aiConfig, { featureKey: 'summary', locale })
 }
 
 export function looksLikeImageFormatUnsupported(errorText: string) {

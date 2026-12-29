@@ -828,7 +828,7 @@ import ReminderRulesPreview from '@/components/ReminderRulesPreview.vue'
 import SubtrackerBackupModal from '@/components/SubtrackerBackupModal.vue'
 import WallosImportModal from '@/components/WallosImportModal.vue'
 import { useAuthStore } from '@/stores/auth'
-import { isRememberedSession } from '@/utils/auth-storage'
+import { getStoredToken, isRememberedSession } from '@/utils/auth-storage'
 import { buildCurrencyOptions, isRecordCurrency } from '@/utils/currency'
 import { conversionRate, swapCurrencyPair } from '@/utils/currency-converter'
 import { cloneSettingsForForm, type SettingsPageForm } from '@/utils/settings-form'
@@ -1400,6 +1400,10 @@ async function refreshConvertedAmounts() {
 
 async function saveBasicSettings() {
   if (savingBasicSettings.value || refreshingRates.value) return
+  if (authStore.token !== getStoredToken()) {
+    message.error(t('common.errors.sessionChanged'))
+    return
+  }
   savingBasicSettings.value = true
   try {
     const result = await api.updateSettings({
@@ -1412,8 +1416,7 @@ async function saveBasicSettings() {
       monthlyBudgetBase: settingsForm.monthlyBudgetBase,
       yearlyBudgetBase: settingsForm.yearlyBudgetBase,
       enableTagBudgets: settingsForm.enableTagBudgets,
-      defaultOverdueReminderRules: settingsForm.defaultOverdueReminderRules,
-      tagBudgets: settingsForm.tagBudgets
+      defaultOverdueReminderRules: settingsForm.defaultOverdueReminderRules
     })
     applySavedSettings(result)
     message.success(t('settings.messages.basicSaved'))

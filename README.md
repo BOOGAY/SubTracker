@@ -113,9 +113,13 @@ JSON prices can use formats such as `12,99 €`, `1.234,56 EUR` and `USD 1,234.5
 
 Estimates add prorated costs before rounding totals to cents. Warnings start at 80%. Spending above the limit counts as over budget. Zero disables a monthly or yearly limit. For tags, leave the limit blank to omit it. An explicit zero tag limit flags any spending and returns `ratio: null` because a percentage is undefined. Historical payments are unchanged.
 
-## Calendar amounts and exchange rates
+## Calendar, reports and exchange rates
 
 Update the web and API services together. In `GET /api/v1/calendar/events`, each event keeps its original `amount` and `currency`. The API returns `baseCurrency`, `rateIsStale`, and a nullable `convertedAmount`. A null value means no usable quote is available. Older web builds expect a number. The current calendar hides incomplete day and month totals and marks retained quotes. Refresh rates in Settings when the provider recovers.
+
+`GET /api/v1/statistics/overview` and `GET /api/v1/statistics/budgets` include `baseCurrency`, `missingCurrencies`, `rateIsStale` and `unpricedTagBudgets`. A missing price makes affected estimates, usage counts, conversions and period totals nullable. If an active price is missing, `budgetSummary` is null and incomplete spending rankings are omitted. Subscription counts, original amounts and unaffected tag budgets remain available. Missing prices on expired items affect the relevant projections only.
+
+AI summaries require both Enable AI and AI summaries. Disabling AI keeps your preference for later. Missing or stale rates pause summary generation. If you change models or disable AI during generation, a request already sent cannot be recalled. The app checks settings again before requesting a preview and publishing the result.
 
 ## Restoring a native ZIP backup
 

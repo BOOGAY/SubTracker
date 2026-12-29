@@ -7,10 +7,12 @@
       icon-background="linear-gradient(135deg, #f59e0b 0%, #ea580c 100%)"
     />
 
-    <n-grid :cols="gridCols" :x-gap="12" :y-gap="12">
+    <report-notice :report="budgetStats" :failed="isError" :refreshing="isFetching" @retry="refetch()" />
+
+    <n-grid v-if="budgetStats" :cols="gridCols" :x-gap="12" :y-gap="12">
       <n-grid-item>
         <n-card :title="t('budgets.sections.monthlyBudgetUsage')">
-          <template v-if="budgetStats?.budgetSummary.monthly.budget">
+          <template v-if="budgetStats.budgetSummary?.monthly.budget">
             <div class="budget-progress-row">
               <n-progress
                 type="line"
@@ -30,13 +32,13 @@
               {{ t('budgets.labels.budgetPrefix') }} {{ formatMoney(budgetStats.budgetSummary.monthly.budget ?? 0, baseCurrency) }}
             </div>
           </template>
-          <n-empty v-else :description="t('budgets.empty.noMonthlyBudget')" />
+          <n-empty v-else :description="t(budgetStats.monthlyBudgetBase ? 'statistics.waitingForRates' : 'budgets.empty.noMonthlyBudget')" />
         </n-card>
       </n-grid-item>
 
       <n-grid-item>
         <n-card :title="t('budgets.sections.yearlyBudgetUsage')">
-          <template v-if="budgetStats?.budgetSummary.yearly.budget">
+          <template v-if="budgetStats.budgetSummary?.yearly.budget">
             <div class="budget-progress-row">
               <n-progress
                 type="line"
@@ -56,17 +58,21 @@
               {{ t('budgets.labels.budgetPrefix') }} {{ formatMoney(budgetStats.budgetSummary.yearly.budget ?? 0, baseCurrency) }}
             </div>
           </template>
-          <n-empty v-else :description="t('budgets.empty.noYearlyBudget')" />
+          <n-empty v-else :description="t(budgetStats.yearlyBudgetBase ? 'statistics.waitingForRates' : 'budgets.empty.noYearlyBudget')" />
         </n-card>
       </n-grid-item>
     </n-grid>
 
     <template v-if="budgetStats?.enabledTagBudgets">
+      <n-alert v-if="editorUnavailable" type="warning" class="budget-editor-warning" style="margin-top: 12px">
+        {{ t('budgets.editorUnavailable') }}
+        <n-button size="small" :loading="editorLoading" @click="reloadEditor">{{ t('common.actions.refresh') }}</n-button>
+      </n-alert>
       <n-space justify="space-between" align="center" style="margin-top: 12px; flex-wrap: wrap; gap: 12px">
         <div class="section-hint">
           {{ t('budgets.hints.section') }}
         </div>
-        <n-button type="primary" @click="tagBudgetModalVisible = true">{{ t('budgets.buttons.setTagBudgets') }}</n-button>
+        <n-button type="primary" :disabled="!editorReady" @click="openEditor">{{ t('budgets.buttons.setTagBudgets') }}</n-button>
       </n-space>
 
       <n-grid :cols="summaryCols" :x-gap="12" :y-gap="12" style="margin-top: 12px">
@@ -85,7 +91,7 @@
           <n-grid-item>
             <n-card :title="t('budgets.sections.tagBudgetUsageRate')">
               <chart-view v-if="tagBudgetOption" :option="tagBudgetOption" />
-              <n-empty v-else :description="t('budgets.empty.noTagBudgetData')" />
+              <n-empty v-else :description="t(tagReportIncomplete ? 'statistics.waitingForRates' : 'budgets.empty.noTagBudgetData')" />
             </n-card>
           </n-grid-item>
 
@@ -98,11 +104,11 @@
                 </div>
                 <div class="summary-list__item">
                   <span>{{ t('budgets.labels.nearingBudget') }}</span>
-                  <strong class="text-warning">{{ budgetStats.tagBudgetSummary?.warningCount ?? 0 }}</strong>
+                  <strong class="text-warning">{{ budgetStats.tagBudgetSummary?.warningCount ?? '—' }}</strong>
                 </div>
                 <div class="summary-list__item">
                   <span>{{ t('budgets.labels.overBudget') }}</span>
-                  <strong class="text-danger">{{ budgetStats.tagBudgetSummary?.overBudgetCount ?? 0 }}</strong>
+                  <strong class="text-danger">{{ budgetStats.tagBudgetSummary?.overBudgetCount ?? '—' }}</strong>
                 </div>
               </div>
 
@@ -119,14 +125,15 @@
                     </div>
                   </div>
                 </div>
-                <n-empty v-else :description="t('budgets.empty.noTagBudgetData')" />
+                <n-empty v-else :description="t(tagReportIncomplete ? 'statistics.waitingForRates' : 'budgets.empty.noTagBudgetData')" />
               </div>
             </n-card>
           </n-grid-item>
         </n-grid>
 
         <n-card :title="t('budgets.sections.tagBudgetUsageTable')" style="margin-top: 12px">
-          <n-data-table :columns="columns" :data="budgetStats.tagBudgetUsage" :pagination="false" />
+          <n-data-table v-if="budgetStats.tagBudgetUsage.length" :columns="columns" :data="budgetStats.tagBudgetUsage" :pagination="false" :scroll-x="680" />
+          <n-empty v-else :description="t('statistics.waitingForRates')" />
         </n-card>
       </template>
 
@@ -137,6 +144,8 @@
 
     <tag-budget-settings-modal
       :show="tagBudgetModalVisible"
+      :saving="saving"
+      :changed="editorChanged"
       :tags="tags"
       :budgets="settings?.tagBudgets ?? {}"
       :base-currency="baseCurrency"
@@ -151,7 +160,7 @@ import { computed, h, ref, watch } from 'vue'
 import { useQueryClient } from '@tanstack/vue-query'
 import { useWindowSize } from '@vueuse/core'
 import { useRouter } from 'vue-router'
-import { NButton, NCard, NDataTable, NDivider, NEmpty, NGrid, NGridItem, NProgress, NSpace, NTag, useThemeVars } from 'naive-ui'
+import { NAlert, NButton, NCard, NDataTable, NDivider, NEmpty, NGrid, NGridItem, NProgress, NSpace, NTag, useThemeVars } from 'naive-ui'
 import { WalletOutline } from '@vicons/ionicons5'
 import { t } from '@/locales'
 import { api } from '@/composables/api'
@@ -160,9 +169,12 @@ import { SETTINGS_QUERY_KEY, useSettingsQuery } from '@/composables/settings-que
 import { TAGS_QUERY_KEY, useTagsQuery } from '@/composables/tags-query'
 import ChartView from '@/components/ChartView.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import ReportNotice from '@/components/ReportNotice.vue'
 import TagBudgetSettingsModal from '@/components/TagBudgetSettingsModal.vue'
-import type { BudgetStatistics, TagBudgetUsage } from '@/types/api'
+import type { BudgetSummaryEntry, TagBudgetUsage } from '@/types/api'
 import { useLocalizedMessage } from '@/utils/localized-message'
+import { useAuthStore } from '@/stores/auth'
+import { getStoredToken } from '@/utils/auth-storage'
 import { budgetBarPercentage, formatBudgetUsage } from '@/utils/budget-usage'
 
 const walletOutline = WalletOutline
@@ -170,14 +182,17 @@ const { width } = useWindowSize()
 const router = useRouter()
 const message = useLocalizedMessage()
 const queryClient = useQueryClient()
+const auth = useAuthStore()
 const tagBudgetModalVisible = ref(false)
 const themeVars = useThemeVars()
 
-const { data: budgetStats } = useBudgetStatisticsQuery()
+const { data: budgetStats, isError, isFetching, refetch } = useBudgetStatisticsQuery()
 
-const { data: settings } = useSettingsQuery()
+const settingsQuery = useSettingsQuery()
+const { data: settings } = settingsQuery
 
-const { data: tagsData } = useTagsQuery()
+const tagsQuery = useTagsQuery()
+const { data: tagsData } = tagsQuery
 const tags = computed(() => tagsData.value ?? [])
 
 watch(
@@ -190,7 +205,36 @@ watch(
   { immediate: true }
 )
 
-const baseCurrency = computed(() => settings.value?.baseCurrency ?? 'CNY')
+const baseCurrency = computed(() => budgetStats.value?.baseCurrency ?? settings.value?.baseCurrency ?? 'CNY')
+const saving = ref(false)
+const editorLoading = computed(() => settingsQuery.isFetching.value || tagsQuery.isFetching.value || isFetching.value)
+const editorUnavailable = computed(() => settingsQuery.isError.value || tagsQuery.isError.value ||
+  Boolean(settings.value && settings.value.baseCurrency !== baseCurrency.value))
+const editorReady = computed(() => Boolean(settings.value && tagsData.value && !saving.value &&
+  !editorUnavailable.value && !editorLoading.value && !isError.value))
+const editorVersion = computed(() => JSON.stringify([
+  baseCurrency.value, settings.value?.tagBudgets, tags.value.map(tag => tag.id)
+]))
+const openedVersion = ref('')
+let editingSession = ''
+const editorChanged = computed(() => editorUnavailable.value || isError.value || openedVersion.value !== editorVersion.value)
+
+function openEditor() {
+  if (!editorReady.value) return
+  if (auth.token !== getStoredToken()) {
+    message.error(t('common.errors.sessionChanged'))
+    return
+  }
+  editingSession = auth.token
+  openedVersion.value = editorVersion.value
+  tagBudgetModalVisible.value = true
+}
+
+async function reloadEditor() {
+  await Promise.all([settingsQuery.refetch(), tagsQuery.refetch(), refetch()])
+}
+
+const tagReportIncomplete = computed(() => Boolean(budgetStats.value?.unpricedTagBudgets?.length))
 const gridCols = computed(() => (width.value < 1100 ? 1 : 2))
 const summaryCols = computed(() => (width.value < 900 ? 1 : 3))
 const hasConfiguredTagBudgets = computed(() => (budgetStats.value?.tagBudgetSummary?.configuredCount ?? 0) > 0)
@@ -199,8 +243,8 @@ const summaryCards = computed(() => {
   const summary = budgetStats.value?.tagBudgetSummary
   return [
     { label: t('budgets.labels.configuredTagBudgets'), value: summary?.configuredCount ?? 0, className: '' },
-    { label: t('budgets.labels.nearingBudget'), value: summary?.warningCount ?? 0, className: 'text-warning' },
-    { label: t('budgets.labels.overBudget'), value: summary?.overBudgetCount ?? 0, className: 'text-danger' }
+    { label: t('budgets.labels.nearingBudget'), value: summary?.warningCount ?? '—', className: 'text-warning' },
+    { label: t('budgets.labels.overBudget'), value: summary?.overBudgetCount ?? '—', className: 'text-danger' }
   ]
 })
 
@@ -305,35 +349,52 @@ const columns = [
 ]
 
 async function saveTagBudgets(tagBudgets: Record<string, number>) {
-  await api.updateSettings({ tagBudgets })
-  tagBudgetModalVisible.value = false
-  message.success(t('budgets.messages.saved'))
-  await Promise.all([
-    queryClient.invalidateQueries({ queryKey: BUDGET_STATISTICS_QUERY_KEY }),
-    queryClient.invalidateQueries({ queryKey: ['statistics-overview'] }),
-    queryClient.invalidateQueries({ queryKey: SETTINGS_QUERY_KEY }),
-    queryClient.invalidateQueries({ queryKey: TAGS_QUERY_KEY })
-  ])
+  if (saving.value || !tagBudgetModalVisible.value || editorChanged.value) return
+  if (editingSession !== getStoredToken() || editingSession !== auth.token) {
+    message.error(t('common.errors.sessionChanged'))
+    return
+  }
+  saving.value = true
+  try {
+    const result = await api.updateSettings({ tagBudgets })
+    tagBudgetModalVisible.value = false
+    await queryClient.cancelQueries({ queryKey: SETTINGS_QUERY_KEY })
+    queryClient.setQueryData(SETTINGS_QUERY_KEY, result)
+    message.success(t('budgets.messages.saved'))
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: BUDGET_STATISTICS_QUERY_KEY }),
+      queryClient.invalidateQueries({ queryKey: ['statistics-overview'] }),
+      queryClient.invalidateQueries({ queryKey: SETTINGS_QUERY_KEY }),
+      queryClient.invalidateQueries({ queryKey: TAGS_QUERY_KEY })
+    ])
+  } catch (error) {
+    // A lost response does not prove the write failed. Refresh the saved
+    // values before another edit without discarding the open draft.
+    if (editingSession === getStoredToken()) await reloadEditor()
+    message.error(error instanceof Error ? error.message : t('common.errors.requestFailed'))
+  } finally {
+    saving.value = false
+  }
 }
 
 function formatMoney(amount: number, currency: string) {
   return `${currency} ${amount.toFixed(2)}`
 }
 
-function progressStatus(status: BudgetStatistics['budgetSummary']['monthly']['status']) {
+function progressStatus(status: BudgetSummaryEntry['status']) {
   if (status === 'over') return 'error'
   if (status === 'warning') return 'warning'
   return 'success'
 }
 
-function progressValueClass(status: BudgetStatistics['budgetSummary']['monthly']['status']) {
+function progressValueClass(status: BudgetSummaryEntry['status']) {
   return {
     'text-danger': status === 'over',
     'text-warning': status === 'warning'
   }
 }
 
-function usedValueClass(status: BudgetStatistics['budgetSummary']['monthly']['status']) {
+function usedValueClass(status: BudgetSummaryEntry['status']) {
   return {
     'budget-meta__used--over': status === 'over',
     'budget-meta__used--warning': status === 'warning'

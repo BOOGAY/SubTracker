@@ -12,6 +12,8 @@ export function useDashboardAiSummaryQuery(enabled: MaybeRefOrGetter<boolean> = 
     queryKey: computed(() => [...DASHBOARD_AI_SUMMARY_QUERY_KEY, locale.value] as const),
     queryFn: api.getDashboardAiSummary,
     enabled: computed(() => toValue(enabled)),
+    // A request started by another tab will not invalidate this QueryClient.
+    refetchInterval: query => query.state.status === 'success' && query.state.data?.status === 'generating' ? 2500 : false,
     staleTime: 0,
     gcTime: 5 * 60_000,
     refetchOnWindowFocus: false

@@ -2,14 +2,16 @@
   <div>
     <page-header :title="t('dashboard.page.title')" :subtitle="t('dashboard.page.subtitle')" :icon="gridOutline" />
 
-    <n-grid :cols="24" :x-gap="12" :y-gap="12">
+    <report-notice :report="overview" :failed="isError" :refreshing="isFetching" @retry="refetch()" />
+
+    <n-grid v-if="overview" :cols="24" :x-gap="12" :y-gap="12">
       <n-grid-item v-for="item in summaryCards" :key="item.label" :span="summarySpan">
         <stat-card :label="item.label" :value="item.value" :icon="item.icon" />
       </n-grid-item>
 
       <n-grid-item :span="halfSpan">
         <n-card :title="t('dashboard.sections.monthlyBudgetUsage')">
-          <template v-if="overview?.budgetSummary.monthly.budget">
+          <template v-if="overview.budgetSummary?.monthly.budget">
             <div class="budget-progress-row">
               <n-progress
                 type="line"
@@ -29,13 +31,13 @@
               {{ t('dashboard.labels.budgetPrefix') }} {{ formatMoney(overview.budgetSummary.monthly.budget ?? 0, baseCurrency) }}
             </div>
           </template>
-          <n-empty v-else :description="t('dashboard.empty.noMonthlyBudget')" />
+          <n-empty v-else :description="t(overview.monthlyBudgetBase ? 'statistics.waitingForRates' : 'dashboard.empty.noMonthlyBudget')" />
         </n-card>
       </n-grid-item>
 
       <n-grid-item :span="halfSpan">
         <n-card :title="t('dashboard.sections.yearlyBudgetUsage')">
-          <template v-if="overview?.budgetSummary.yearly.budget">
+          <template v-if="overview.budgetSummary?.yearly.budget">
             <div class="budget-progress-row">
               <n-progress
                 type="line"
@@ -55,7 +57,7 @@
               {{ t('dashboard.labels.budgetPrefix') }} {{ formatMoney(overview.budgetSummary.yearly.budget ?? 0, baseCurrency) }}
             </div>
           </template>
-          <n-empty v-else :description="t('dashboard.empty.noYearlyBudget')" />
+          <n-empty v-else :description="t(overview.yearlyBudgetBase ? 'statistics.waitingForRates' : 'dashboard.empty.noYearlyBudget')" />
         </n-card>
       </n-grid-item>
 
@@ -70,11 +72,11 @@
                 </div>
                 <div class="tag-budget-summary__stat">
                   <span class="tag-budget-summary__label">{{ t('dashboard.labels.nearingBudget') }}</span>
-                  <strong class="text-warning">{{ overview.tagBudgetSummary.warningCount }}</strong>
+                  <strong class="text-warning">{{ overview.tagBudgetSummary.warningCount ?? '—' }}</strong>
                 </div>
                 <div class="tag-budget-summary__stat">
                   <span class="tag-budget-summary__label">{{ t('dashboard.labels.overBudget') }}</span>
-                  <strong class="text-danger">{{ overview.tagBudgetSummary.overBudgetCount }}</strong>
+                  <strong class="text-danger">{{ overview.tagBudgetSummary.overBudgetCount ?? '—' }}</strong>
                 </div>
               </div>
               <div v-if="overview.tagBudgetSummary.topTags.length" class="tag-budget-summary__top">
@@ -93,23 +95,23 @@
       </n-grid-item>
     </n-grid>
 
-    <n-grid :cols="chartCols" :x-gap="12" :y-gap="12" style="margin-top: 12px">
+    <n-grid v-if="overview" :cols="chartCols" :x-gap="12" :y-gap="12" style="margin-top: 12px">
       <n-grid-item>
         <n-card :title="t('dashboard.sections.tagMonthlySpend')">
           <chart-view v-if="tagSpendOption" :option="tagSpendOption" />
-          <n-empty v-else :description="t('dashboard.empty.noData')" />
+          <n-empty v-else :description="t(overview.budgetSummary ? 'dashboard.empty.noData' : 'statistics.waitingForRates')" />
         </n-card>
       </n-grid-item>
       <n-grid-item>
         <n-card :title="t('dashboard.sections.monthlyTrend')">
           <chart-view v-if="trendOption" :option="trendOption" />
-          <n-empty v-else :description="t('dashboard.empty.noData')" />
+          <n-empty v-else :description="t(overview.monthlyTrend.length ? 'statistics.waitingForRates' : 'dashboard.empty.noData')" />
         </n-card>
       </n-grid-item>
     </n-grid>
 
-    <n-card :title="t('dashboard.sections.upcoming30')" style="margin-top: 12px">
-      <n-data-table :columns="columns" :data="overview?.upcomingRenewals ?? []" :pagination="false" />
+    <n-card v-if="overview" :title="t('dashboard.sections.upcoming30')" style="margin-top: 12px">
+      <n-data-table :columns="columns" :data="overview.upcomingRenewals" :pagination="false" :scroll-x="640" />
     </n-card>
   </div>
 </template>
@@ -124,6 +126,7 @@ import { useSettingsQuery } from '@/composables/settings-query'
 import { useStatisticsOverviewQuery } from '@/composables/statistics-overview-query'
 import ChartView from '@/components/ChartView.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import ReportNotice from '@/components/ReportNotice.vue'
 import StatCard from '@/components/StatCard.vue'
 import type { StatisticsOverview } from '@/types/api'
 import { getSubscriptionStatusTagType, getSubscriptionStatusText } from '@/utils/subscription-status'
@@ -134,12 +137,12 @@ const { width } = useWindowSize()
 const gridOutline = GridOutline
 const themeVars = useThemeVars()
 
-const { data: overview } = useStatisticsOverviewQuery()
+const { data: overview, isError, isFetching, refetch } = useStatisticsOverviewQuery()
 
 const { data: settings } = useSettingsQuery()
 
-const baseCurrency = computed(() => settings.value?.baseCurrency ?? 'CNY')
-const showTagBudgetSummary = computed(() => settings.value?.enableTagBudgets ?? false)
+const baseCurrency = computed(() => overview.value?.baseCurrency ?? settings.value?.baseCurrency ?? 'CNY')
+const showTagBudgetSummary = computed(() => overview.value?.tagBudgetSummary != null)
 const summarySpan = computed(() => {
   if (width.value < 640) return 24
   if (width.value < 1100) return 12
@@ -184,7 +187,7 @@ const tagSpendOption = computed(() => {
 })
 
 const trendOption = computed(() => {
-  if (!overview.value?.monthlyTrend?.length) return null
+  if (!overview.value?.monthlyTrend.some(item => item.amount !== null)) return null
   return {
     tooltip: {
       trigger: 'axis',
@@ -239,8 +242,8 @@ const columns = computed(() => [
   }
 ])
 
-function formatMoney(amount: number, currency: string) {
-  return `${currency} ${amount.toFixed(2)}`
+function formatMoney(amount: number | null, currency: string) {
+  return amount === null ? '—' : `${currency} ${amount.toFixed(2)}`
 }
 
 function budgetProgressStatus(status?: 'normal' | 'warning' | 'over') {

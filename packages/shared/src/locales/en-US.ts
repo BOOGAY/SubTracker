@@ -555,6 +555,8 @@ export default {
     }
   },
   budgets: {
+    editorUnavailable: 'Settings or tags could not be synchronized. Refresh to edit budgets.',
+    editorChanged: 'Budgets or tags changed during editing. Close this dialog and refresh before editing again.',
     page: {
       title: 'Budget analysis',
       subtitle: 'Review overall budget usage and monthly budgets by tag'
@@ -641,6 +643,11 @@ export default {
     }
   },
   statistics: {
+    missingRates: 'Cannot convert {currencies} to {baseCurrency}. Affected totals, budget usage and rankings are hidden. Refresh exchange rates in settings.',
+    retainedRates: 'Some estimates use the last available exchange rates. Refresh rates in settings.',
+    unpricedTags: 'Budget usage is unavailable for these tags: {names}.',
+    waitingForRates: 'Waiting for exchange rates',
+    refreshFailed: 'Refresh failed. Showing the last report loaded.',
     page: {
       title: 'Spending analysis',
       subtitle: 'Review subscription spending by trend, mix, and risk'
@@ -1418,6 +1425,7 @@ Hard requirements:
         summaryPreviewRequestFailed: 'AI summary preview request failed',
         summaryPreviewEmpty: 'AI summary preview returned empty content',
         summaryFetchFailed: 'Failed to fetch AI summary',
+        summaryRatesUnavailable: 'Exchange rates are missing or out of date. Refresh rates before generating a summary.',
         summaryGenerateFailed: 'Failed to generate AI summary'
       },
       notifications: {

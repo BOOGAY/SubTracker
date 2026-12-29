@@ -7,6 +7,7 @@
       icon-background="linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%)"
     />
 
+    <report-notice :report="overview" :failed="isError" :refreshing="isFetching" @retry="refetch()" />
     <n-grid v-if="showAiSummaryCard" :cols="1" :x-gap="12" :y-gap="12">
       <n-grid-item>
         <n-card :title="t('statistics.ai.title')">
@@ -23,7 +24,7 @@
               >
                 {{ summaryExpanded ? t('statistics.ai.collapseDetails') : t('statistics.ai.viewDetails') }}
               </n-button>
-              <n-button size="small" :loading="generatingSummary" :disabled="generatingSummary" @click="regenerateSummary">
+              <n-button size="small" :loading="generatingSummary" :disabled="!canGenerate" @click="regenerateSummary">
                 {{ t('statistics.ai.regenerate') }}
               </n-button>
             </div>
@@ -32,7 +33,11 @@
           <n-space vertical :size="12" style="width: 100%">
             <div v-if="summaryExpanded" class="card-muted">{{ t('statistics.ai.expandedHint') }}</div>
 
-            <div v-if="summaryLoadingVisible" class="ai-summary-loading">
+            <n-alert v-if="dashboardAiSummaryQuery.isError.value" type="error">
+              {{ t('common.errors.requestFailed') }}
+              <n-button size="small" @click="dashboardAiSummaryQuery.refetch()">{{ t('common.actions.refresh') }}</n-button>
+            </n-alert>
+            <div v-else-if="summaryLoadingVisible" class="ai-summary-loading">
               <n-spin size="small" />
               <div class="card-muted">{{ t('statistics.ai.generatingHint') }}</div>
             </div>
@@ -55,7 +60,7 @@
               </n-alert>
 
               <n-empty
-                v-else-if="!dashboardAiSummary.content"
+                v-else-if="!dashboardAiSummary.content || dashboardAiSummary.isStale"
                 :description="t('statistics.ai.noSummary')"
               />
 
@@ -87,13 +92,13 @@
       <n-grid-item>
         <n-card :title="t('statistics.sections.monthlyTrend')">
           <chart-view v-if="trendOption" :option="trendOption" />
-          <n-empty v-else :description="t('statistics.empty.noData')" />
+          <n-empty v-else :description="t(overview?.monthlyTrend.length ? 'statistics.waitingForRates' : 'statistics.empty.noData')" />
         </n-card>
       </n-grid-item>
       <n-grid-item>
         <n-card :title="t('statistics.sections.tagSpend')">
           <chart-view v-if="tagSpendOption" :option="tagSpendOption" />
-          <n-empty v-else :description="t('statistics.empty.noData')" />
+          <n-empty v-else :description="t(overview?.budgetSummary === null ? 'statistics.waitingForRates' : 'statistics.empty.noData')" />
         </n-card>
       </n-grid-item>
     </n-grid>
@@ -132,7 +137,7 @@
       <n-grid-item>
         <n-card :title="t('statistics.sections.top10')">
           <chart-view v-if="topSubscriptionsOption" :option="topSubscriptionsOption" />
-          <n-empty v-else :description="t('statistics.empty.noData')" />
+          <n-empty v-else :description="t(overview?.budgetSummary === null ? 'statistics.waitingForRates' : 'statistics.empty.noData')" />
         </n-card>
       </n-grid-item>
     </n-grid>
@@ -153,6 +158,7 @@ import { useSettingsQuery } from '@/composables/settings-query'
 import { useStatisticsOverviewQuery } from '@/composables/statistics-overview-query'
 import ChartView from '@/components/ChartView.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import ReportNotice from '@/components/ReportNotice.vue'
 import { formatAiSummaryPreviewText } from '@subtracker/shared'
 import type { StatisticsOverview, SubscriptionStatus } from '@/types/api'
 import { renderMarkdownToHtml } from '@/utils/simple-markdown'
@@ -168,24 +174,31 @@ const queryClient = useQueryClient()
 const message = useLocalizedMessage()
 const { locale } = useAppLocale()
 
-const { data: overview } = useStatisticsOverviewQuery()
+const { data: overview, isError, isFetching, refetch } = useStatisticsOverviewQuery()
 
 const { data: settings } = useSettingsQuery()
-const showAiSummaryCard = computed(() => Boolean(settings.value?.aiConfig.enabled && settings.value?.aiConfig.dashboardSummaryEnabled))
+const showAiSummaryCard = computed(() => Boolean(
+  settings.value?.aiConfig.enabled && settings.value.aiConfig.dashboardSummaryEnabled &&
+  overview.value && !isError.value && !overview.value.missingCurrencies?.length && !overview.value.rateIsStale
+))
 const dashboardAiSummaryQuery = useDashboardAiSummaryQuery(showAiSummaryCard)
 const dashboardAiSummary = computed(() => dashboardAiSummaryQuery.data.value)
 const generatingSummary = ref(false)
 const autoGenerateAttempted = ref(false)
+let retriedConflict = false
 const summaryExpanded = ref(false)
 
-const baseCurrency = computed(() => settings.value?.baseCurrency ?? 'CNY')
+const canGenerate = computed(() => Boolean(showAiSummaryCard.value && !generatingSummary.value &&
+  !isFetching.value && !dashboardAiSummaryQuery.isFetching.value && !dashboardAiSummaryQuery.isError.value &&
+  dashboardAiSummary.value?.canGenerate && dashboardAiSummary.value.status !== 'generating'))
+const baseCurrency = computed(() => overview.value?.baseCurrency ?? settings.value?.baseCurrency ?? 'CNY')
 const gridCols = computed(() => (width.value < 1100 ? 1 : 2))
 const summaryLoadingVisible = computed(
   () =>
     showAiSummaryCard.value && (
       generatingSummary.value ||
       dashboardAiSummary.value?.status === 'generating' ||
-      (dashboardAiSummaryQuery.isLoading.value && !dashboardAiSummary.value?.content)
+      dashboardAiSummaryQuery.isFetching.value
     )
 )
 const dashboardSummaryHtml = computed(() =>
@@ -210,7 +223,7 @@ const statusColorMap: Record<SubscriptionStatus, string> = {
 }
 
 const trendOption = computed(() => {
-  if (!overview.value?.monthlyTrend.length) return null
+  if (!overview.value?.monthlyTrend.some(item => item.amount !== null)) return null
 
   return {
     tooltip: {
@@ -308,7 +321,7 @@ const renewalModeOption = computed(() => {
   return {
     tooltip: {
       trigger: 'item',
-      formatter: (params: { data: { count: number; amount: number; name: string } }) =>
+      formatter: (params: { data: { count: number; amount: number | null; name: string } }) =>
         `${params.data.name}<br/>${t('statistics.labels.renewalCountTooltip')}：${params.data.count}<br/>${t('statistics.labels.amountTooltip')}：${formatMoney(params.data.amount, baseCurrency.value)}`
     },
     legend: { bottom: 0, textStyle: { color: themeVars.value.textColor2 } },
@@ -366,7 +379,7 @@ const currencyOption = computed(() => {
 })
 
 const upcoming30Option = computed(() => {
-  const source = overview.value?.upcomingByDay.slice(0, 30).filter((item) => item.count > 0 || item.amount > 0) ?? []
+  const source = overview.value?.upcomingByDay.slice(0, 30).filter((item) => item.count > 0 || (item.amount ?? 0) > 0) ?? []
   if (!source.length) return null
 
   return {
@@ -429,17 +442,30 @@ const topSubscriptionsOption = computed(() =>
   })
 )
 
-function formatMoney(amount: number, currency: string) {
-  return `${currency} ${amount.toFixed(2)}`
+function formatMoney(amount: number | null, currency: string) {
+  return amount === null ? '—' : `${currency} ${amount.toFixed(2)}`
 }
 
 async function regenerateSummary() {
-  if (!showAiSummaryCard.value || generatingSummary.value) return
+  if (!canGenerate.value) return
+  const requestedLocale = locale.value
+  autoGenerateAttempted.value = true
   generatingSummary.value = true
   try {
-    await api.generateDashboardAiSummary()
+    const result = await api.generateDashboardAiSummary()
     await queryClient.invalidateQueries({ queryKey: DASHBOARD_AI_SUMMARY_QUERY_KEY })
-    message.success(t('statistics.ai.updated'))
+    if (requestedLocale !== locale.value || !showAiSummaryCard.value) return
+    if (result.status === 'generating' || result.status === 'idle') {
+      // Another tab won the race or the model changed. Allow one follow-up
+      // if the next complete snapshot still needs a summary in this locale.
+      if (!retriedConflict) {
+        retriedConflict = true
+        autoGenerateAttempted.value = false
+      }
+      return
+    }
+    if (result.status === 'success') message.success(t('statistics.ai.updated'))
+    else message.error(result.errorMessage || t('statistics.ai.failed'))
   } catch (error) {
     message.error(error instanceof Error ? error.message : t('statistics.ai.failed'))
   } finally {
@@ -452,17 +478,9 @@ function summaryGeneratedAtText(value: string) {
 }
 
 watch(
-  [() => dashboardAiSummaryQuery.isLoading.value, dashboardAiSummary, overview, locale],
-  async ([loading, summary, currentOverview]) => {
-    if (!showAiSummaryCard.value || loading || generatingSummary.value || autoGenerateAttempted.value || !currentOverview) return
-    if (!summary) {
-      autoGenerateAttempted.value = true
-      await regenerateSummary()
-      return
-    }
-    if (!summary.canGenerate || !summary.needsGeneration) return
-
-    autoGenerateAttempted.value = true
+  [canGenerate, dashboardAiSummary, locale],
+  async ([allowed, summary]) => {
+    if (!allowed || autoGenerateAttempted.value || !summary?.needsGeneration) return
     await regenerateSummary()
   },
   { immediate: true }
@@ -470,6 +488,7 @@ watch(
 
 watch(locale, () => {
   autoGenerateAttempted.value = false
+  retriedConflict = false
 })
 </script>
 

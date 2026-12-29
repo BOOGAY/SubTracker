@@ -176,8 +176,8 @@ describe('statistics service', () => {
       amount, tags: [{ tag: { id: 'video', name: 'Video', sortOrder: 0 } }]
     })])
     const result = await getBudgetStatistics()
-    expect(result.budgetSummary.monthly).toMatchObject({ spent: amount, status, overBudget })
-    expect(result.budgetSummary.yearly).toMatchObject({ status, overBudget: overBudget * 12 })
+    expect(result.budgetSummary?.monthly).toMatchObject({ spent: amount, status, overBudget })
+    expect(result.budgetSummary?.yearly).toMatchObject({ status, overBudget: overBudget * 12 })
     expect(result.tagBudgetUsage).toMatchObject([{ spent: amount, status, overBudget }])
     expect(result.tagBudgetSummary).toMatchObject({
       warningCount: Number(status === 'warning'), overBudgetCount: Number(status === 'over')
@@ -193,17 +193,17 @@ describe('statistics service', () => {
     })])
     const result = await getOverviewStatistics()
     const expected = { spent: 0.01, ratio: 1, overBudget: 0, status: 'warning' }
-    expect(result.budgetSummary.monthly).toMatchObject(expected)
+    expect(result.budgetSummary?.monthly).toMatchObject(expected)
     expect(result.tagBudgetUsage).toMatchObject([expected])
-    expect(result.budgetSummary.yearly).toMatchObject({ ...expected, spent: 0.13 })
+    expect(result.budgetSummary?.yearly).toMatchObject({ ...expected, spent: 0.13 })
   })
 
   it('preserves disabled monthly and absent yearly limits', async () => {
     statisticsSettings.monthlyBudgetBase = 0
     findManySubscriptionsMock.mockResolvedValue([createSubscription('monthly')])
     const result = await getBudgetStatistics()
-    expect(result.budgetSummary.monthly).toMatchObject({ budget: 0, ratio: null, overBudget: 0, status: 'normal' })
-    expect(result.budgetSummary.yearly).toMatchObject({ budget: null, ratio: null, overBudget: 0, status: 'normal' })
+    expect(result.budgetSummary?.monthly).toMatchObject({ budget: 0, ratio: null, overBudget: 0, status: 'normal' })
+    expect(result.budgetSummary?.yearly).toMatchObject({ budget: null, ratio: null, overBudget: 0, status: 'normal' })
   })
 
   it.each([
@@ -219,7 +219,7 @@ describe('statistics service', () => {
     const result = await getOverviewStatistics()
     expect(result.monthlyEstimatedBase).toBe(expected)
     expect(result.yearlyEstimatedBase).toBe(annual)
-    expect(result.budgetSummary.monthly.spent).toBe(expected)
+    expect(result.budgetSummary?.monthly.spent).toBe(expected)
     expect(result.tagBudgetUsage[0].spent).toBe(expected)
     expect(result.tagSpend[0].value).toBe(expected)
     expect(result.topSubscriptionsByMonthlyCost[0].monthlyAmountBase).toBe(expected)
@@ -248,7 +248,7 @@ describe('statistics service', () => {
     const result = await getOverviewStatistics()
     expect(result.monthlyEstimatedBase).toBe(monthly)
     expect(result.yearlyEstimatedBase).toBe(yearly)
-    expect(result.budgetSummary.monthly).toMatchObject({ spent: monthly, status })
+    expect(result.budgetSummary?.monthly).toMatchObject({ spent: monthly, status })
     expect(result.tagBudgetUsage[0]).toMatchObject({ spent: monthly, status })
     expect(result.renewalModeDistribution[0].amount).toBe(monthly)
   })
@@ -262,6 +262,18 @@ describe('statistics service', () => {
     const result = await getBudgetStatistics()
     expect(result.tagBudgetSummary).toMatchObject({ configuredCount: 1, overBudgetCount: 1 })
     expect(result.tagBudgetUsage).toMatchObject([{ budget: 0, spent: 10, ratio: null, overBudget: 10, status: 'over' }])
+  })
+
+  it('lists a breached zero limit ahead of unused limits without assigning a ratio', async () => {
+    statisticsSettings.enableTagBudgets = true
+    statisticsSettings.tagBudgets = { video: 0, idle: 100 }
+    findManyTagsMock.mockResolvedValue([{ id: 'idle', name: 'Idle' }])
+    findManySubscriptionsMock.mockResolvedValue([createSubscription('video', {
+      tags: [{ tag: { id: 'video', name: 'Video', sortOrder: 0 } }]
+    })])
+    const result = await getBudgetStatistics()
+    expect(result.tagBudgetUsage.map(item => item.tagId)).toEqual(['video', 'idle'])
+    expect(result.tagBudgetSummary?.topTags.map(item => item.tagId)).toEqual(['idle'])
   })
 
   it('counts exactly seven and thirty local dates including today, independent of the hour', async () => {
@@ -339,6 +351,24 @@ describe('statistics service', () => {
     await getOverviewStatistics()
 
     expect(findManyTagsMock).not.toHaveBeenCalled()
+  })
+
+  it('preserves unaffected tag budgets without ranking partially priced categories', async () => {
+    statisticsSettings.enableTagBudgets = true
+    statisticsSettings.tagBudgets = { video: 12, work: 8 }
+    const video = { tag: { id: 'video', name: 'Video', sortOrder: 0 } }
+    const work = { tag: { id: 'work', name: 'Work', sortOrder: 1 } }
+    findManySubscriptionsMock.mockResolvedValue([
+      createSubscription('shared', { tags: [video, work] }),
+      createSubscription('missing', { tags: [video], currency: 'USD' })
+    ])
+    const result = await getBudgetStatistics()
+    expect(result.budgetSummary).toBeNull()
+    expect(result.tagBudgetUsage).toMatchObject([{ name: 'Work', spent: 5, budget: 8 }])
+    expect(result.unpricedTagBudgets).toEqual([{ tagId: 'video', name: 'Video', budget: 12 }])
+    expect(result.tagBudgetSummary).toMatchObject({
+      configuredCount: 2, warningCount: null, overBudgetCount: null, topTags: []
+    })
   })
 
   it('excludes paused subscriptions from tag budget spend', async () => {

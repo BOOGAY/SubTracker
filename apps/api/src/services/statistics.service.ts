@@ -1,10 +1,11 @@
-import { getMessage } from '@subtracker/shared'
+import { getMessage, type ReportPricing } from '@subtracker/shared'
 import { Prisma } from '@prisma/client'
 import { prisma } from '../db'
-import { ensureExchangeRates } from './exchange-rate.service'
-import { convertAmount, roundMoney } from '../utils/money'
+import { prepareReportConversion } from './report-conversion.service'
+import { roundMoney } from '../utils/money'
+import { compareBudgetUsage } from '../utils/budget-priority'
 import { getAppSettings, getResolvedAppLocale } from './settings.service'
-import { projectRenewalEvents } from './projected-renewal.service'
+import { projectRenewalEvents, type ProjectedRenewalEvent } from './projected-renewal.service'
 import { formatDateInTimezone } from '../utils/timezone'
 import { shiftCalendarDate } from '../utils/calendar-interval'
 
@@ -79,8 +80,11 @@ function roundedCost(amount: Prisma.Decimal) {
   return amount.toSignificantDigits(24).toDecimalPlaces(2, Estimate.ROUND_HALF_UP).toNumber()
 }
 
+function hasValidCycle(item: StatisticsSubscription) {
+  return Number.isSafeInteger(item.billingIntervalCount) && item.billingIntervalCount > 0
+}
+
 function monthlyCost(amount: number, unit: string, count: number) {
-  if (!Number.isSafeInteger(count) || count <= 0) return zero
   const price = new Estimate(amount)
   switch (unit) {
     case 'day':
@@ -122,16 +126,14 @@ function buildBudgetEntry(spent: Prisma.Decimal, budget: number | null | undefin
 }
 
 function buildProjectedSeries(
-  subscriptions: StatisticsSubscription[],
-  baseCurrency: string,
-  rates: Awaited<ReturnType<typeof ensureExchangeRates>>,
+  events: ProjectedRenewalEvent<StatisticsSubscription>[],
+  prices: Map<StatisticsSubscription, number | null>,
   timezone: string,
   today: string
 ) {
   const startMonth = today.slice(0, 7) + '-01'
-  const endMonth = shiftCalendarDate(shiftCalendarDate(startMonth, 12, 'month'), -1, 'day')
-  const monthlyTrendMap = new Map<string, number>()
-  const upcomingMap = new Map<string, { count: number; amount: number }>()
+  const monthlyTrendMap = new Map<string, number | null>()
+  const upcomingMap = new Map<string, { count: number; amount: number | null }>()
 
   for (let index = 0; index < 12; index += 1) {
     monthlyTrendMap.set(shiftCalendarDate(startMonth, index, 'month').slice(0, 7), 0)
@@ -141,40 +143,35 @@ function buildProjectedSeries(
     upcomingMap.set(shiftCalendarDate(today, index, 'day'), { count: 0, amount: 0 })
   }
 
-  const projectedEvents = projectRenewalEvents(subscriptions, {
-    start: startMonth,
-    end: endMonth,
-    statuses: ['active', 'expired'],
-    timezone
-  })
-
-  for (const event of projectedEvents) {
-    const convertedAmount = convertAmount(event.amount, event.currency, baseCurrency, rates.baseCurrency, rates.rates)
+  for (const event of events) {
+    const convertedAmount = prices.get(event.subscription) ?? null
     const dayKey = formatDateInTimezone(event.date, timezone)
     const key = dayKey.slice(0, 7)
-    monthlyTrendMap.set(key, (monthlyTrendMap.get(key) ?? 0) + convertedAmount)
+    // Once a period has an unpriced item, later priced items cannot restore its total.
+    const amount = monthlyTrendMap.get(key)
+    monthlyTrendMap.set(key, amount == null || convertedAmount === null ? null : amount + convertedAmount)
 
     const current = upcomingMap.get(dayKey)
     if (current) {
       current.count += 1
-      current.amount += convertedAmount
+      current.amount = current.amount === null || convertedAmount === null ? null : current.amount + convertedAmount
     }
   }
 
   return {
     monthlyTrend: Array.from(monthlyTrendMap.entries()).map(([month, amount]) => ({
       month,
-      amount: Number(amount.toFixed(2))
+      amount: amount === null ? null : Number(amount.toFixed(2))
     })),
     upcomingByDay: Array.from(upcomingMap.entries()).map(([date, value]) => ({
       date,
       count: value.count,
-      amount: Number(value.amount.toFixed(2))
+      amount: value.amount === null ? null : Number(value.amount.toFixed(2))
     }))
   }
 }
 
-async function buildStatisticsState() {
+async function buildStatisticsState(includeProjection: boolean) {
   const [subscriptions, appSettings, locale] = await Promise.all([
     fetchStatisticsSubscriptions(),
     getAppSettings(),
@@ -183,16 +180,17 @@ async function buildStatisticsState() {
   const tags = appSettings.enableTagBudgets ? await prisma.tag.findMany() : []
 
   const baseCurrency = appSettings.baseCurrency
-  const rates = await ensureExchangeRates(baseCurrency)
 
   let monthlyEstimatedBase = zero
 
   const tagSpendMap = new Map<string, Prisma.Decimal>()
   const tagBudgetMap = new Map<string, { name: string; spent: Prisma.Decimal }>()
+  const missingTags = new Map<string, string>()
+  const unpricedTagBudgets: ReportPricing['unpricedTagBudgets'] = []
   const statusDistributionMap = new Map<string, number>()
   const renewalModes = {
-    auto: { count: 0, amount: zero },
-    manual: { count: 0, amount: zero }
+    auto: { count: 0, amount: zero, complete: true },
+    manual: { count: 0, amount: zero, complete: true }
   }
   const currencyDistributionMap = new Map<string, number>()
   const topSubscriptionsByMonthlyCost: TopSubscriptionEntry[] = []
@@ -202,17 +200,51 @@ async function buildStatisticsState() {
   }
 
   const activeSubscriptions = subscriptions.filter((item: StatisticsSubscription) => item.status === 'active')
-  const projectedSubscriptions = subscriptions.filter((item: StatisticsSubscription) => ['active', 'expired'].includes(item.status))
+  const timezone = appSettings.timezone
+  const today = formatDateInTimezone(new Date(), timezone)
+  const start = today.slice(0, 7) + '-01'
+  const next30 = shiftCalendarDate(today, 30, 'day')
+  const projectedEvents = includeProjection ? projectRenewalEvents(subscriptions, {
+    start, end: shiftCalendarDate(shiftCalendarDate(start, 12, 'month'), -1, 'day'), timezone
+  }) : []
+  const upcoming = includeProjection ? subscriptions
+    .filter(item => item.status === 'active' || item.status === 'expired')
+    .map(item => ({ item, day: formatDateInTimezone(item.nextRenewalDate, timezone) }))
+    .filter(({ day }) => day >= today && day < next30)
+    .sort((a, b) => a.item.nextRenewalDate.getTime() - b.item.nextRenewalDate.getTime()) : []
+
+  // Price each subscription only once, even when it occurs every day.
+  // An expired item outside both windows has no bearing on the report.
+  const needed = new Set(activeSubscriptions.filter(hasValidCycle))
+  for (const event of projectedEvents) needed.add(event.subscription)
+  for (const { item } of upcoming) needed.add(item)
+  const conversion = await prepareReportConversion(baseCurrency, Array.from(needed))
+  const prices = new Map<StatisticsSubscription, number | null>()
+  const missing = new Set<string>()
+  let rateIsStale = false
+  for (const item of needed) {
+    const amount = conversion.convert(item)
+    prices.set(item, amount)
+    if (amount === null) missing.add(item.currency)
+    else if (conversion.usesStaleRate(item)) rateIsStale = true
+  }
 
   for (const subscription of activeSubscriptions) {
-    const baseAmount = convertAmount(
-      subscription.amount,
+    const currentMode = subscription.autoRenew ? renewalModes.auto : renewalModes.manual
+    currentMode.count += 1
+    currencyDistributionMap.set(
       subscription.currency,
-      baseCurrency,
-      rates.baseCurrency,
-      rates.rates
+      (currencyDistributionMap.get(subscription.currency) ?? 0) + subscription.amount
     )
-    const monthly = monthlyCost(baseAmount, subscription.billingIntervalUnit, subscription.billingIntervalCount)
+    // Legacy invalid cycles still count, but contribute no estimated spend.
+    const validCycle = hasValidCycle(subscription)
+    const baseAmount = validCycle ? prices.get(subscription) : 0
+    if (baseAmount == null) {
+      currentMode.complete = false
+      for (const { tag } of subscription.tags) if (tag) missingTags.set(tag.id, tag.name)
+      continue
+    }
+    const monthly = validCycle ? monthlyCost(baseAmount, subscription.billingIntervalUnit, subscription.billingIntervalCount) : zero
     monthlyEstimatedBase = monthlyEstimatedBase.plus(monthly)
     topSubscriptionsByMonthlyCost.push({
       id: subscription.id,
@@ -223,15 +255,7 @@ async function buildStatisticsState() {
       baseCurrency
     })
 
-    const modeKey = subscription.autoRenew ? 'auto' : 'manual'
-    const currentMode = renewalModes[modeKey]
-    currentMode.count += 1
     currentMode.amount = currentMode.amount.plus(monthly)
-
-    currencyDistributionMap.set(
-      subscription.currency,
-      (currencyDistributionMap.get(subscription.currency) ?? 0) + subscription.amount
-    )
 
     const tags =
       subscription.tags
@@ -263,6 +287,11 @@ async function buildStatisticsState() {
   const tagBudgetUsage = appSettings.enableTagBudgets
     ? Object.entries(appSettings.tagBudgets)
         .flatMap<TagBudgetUsageEntry>(([tagId, budget]) => {
+          const unpricedName = missingTags.get(tagId)
+          if (unpricedName !== undefined) {
+            unpricedTagBudgets.push({ tagId, name: unpricedName, budget })
+            return []
+          }
           const item = tagBudgetMap.get(tagId)
           const name = item?.name ?? tags.find((tag: { id: string; name: string }) => tag.id === tagId)?.name
           if (!name) return []
@@ -285,39 +314,32 @@ async function buildStatisticsState() {
             }
           ]
         })
-        .sort((a, b) => (b.ratio ?? -1) - (a.ratio ?? -1) || b.spent - a.spent || a.name.localeCompare(b.name, 'zh-CN'))
+        .sort(compareBudgetUsage)
     : []
 
-  const budgetSummary = {
+  const activeComplete = renewalModes.auto.complete && renewalModes.manual.complete
+  const budgetSummary = activeComplete ? {
     monthly: buildBudgetEntry(monthlyEstimatedBase, appSettings.monthlyBudgetBase),
     yearly: buildBudgetEntry(monthlyEstimatedBase.times(12), appSettings.yearlyBudgetBase)
-  }
+  } : null
 
+  const tagsComplete = !unpricedTagBudgets.length
   const tagBudgetSummary = appSettings.enableTagBudgets
     ? {
-        configuredCount: tagBudgetUsage.length,
-        warningCount: tagBudgetUsage.filter((item) => item.status === 'warning').length,
-        overBudgetCount: tagBudgetUsage.filter((item) => item.status === 'over').length,
-        topTags: tagBudgetUsage.filter(item => item.ratio !== null).slice(0, 3).map((item) => ({
-          tagId: item.tagId,
-          name: item.name,
-          budget: item.budget,
-          spent: item.spent,
-          ratio: item.ratio,
-          remaining: item.remaining,
-          overBudget: item.overBudget,
-          status: item.status
-        }))
+        configuredCount: tagBudgetUsage.length + unpricedTagBudgets.length,
+        warningCount: tagsComplete ? tagBudgetUsage.filter((item) => item.status === 'warning').length : null,
+        overBudgetCount: tagsComplete ? tagBudgetUsage.filter((item) => item.status === 'over').length : null,
+        topTags: tagsComplete ? tagBudgetUsage.filter(item => item.ratio !== null).slice(0, 3) : []
       }
     : null
 
   return {
     appSettings,
-    baseCurrency,
-    monthlyEstimatedBase: budgetSummary.monthly.spent,
-    yearlyEstimatedBase: budgetSummary.yearly.spent,
-    projectedSubscriptions,
-    rates,
+    pricing: { baseCurrency, missingCurrencies: Array.from(missing).sort(), rateIsStale, unpricedTagBudgets },
+    today,
+    upcoming,
+    projectedEvents,
+    prices,
     budgetSummary,
     tagBudgetUsage,
     tagBudgetSummary,
@@ -329,63 +351,58 @@ async function buildStatisticsState() {
       {
         autoRenew: true,
         count: renewalModes.auto.count,
-        amount: roundedCost(renewalModes.auto.amount)
+        amount: renewalModes.auto.complete ? roundedCost(renewalModes.auto.amount) : null
       },
       {
         autoRenew: false,
         count: renewalModes.manual.count,
-        amount: roundedCost(renewalModes.manual.amount)
+        amount: renewalModes.manual.complete ? roundedCost(renewalModes.manual.amount) : null
       }
     ],
-    tagSpend: Array.from(tagSpendMap.entries()).map(([name, value]) => ({
+    tagSpend: activeComplete ? Array.from(tagSpendMap.entries()).map(([name, value]) => ({
       name,
       value: roundedCost(value)
-    })),
+    })) : [],
     currencyDistribution: Array.from(currencyDistributionMap.entries()).map(([currency, amount]) => ({
       currency,
       amount: Number(amount.toFixed(2))
     })),
-    topSubscriptionsByMonthlyCost: topSubscriptionsByMonthlyCost
+    topSubscriptionsByMonthlyCost: activeComplete ? topSubscriptionsByMonthlyCost
       .sort((a, b) => b.monthlyAmountBase - a.monthlyAmountBase || a.name.localeCompare(b.name, 'zh-CN'))
-      .slice(0, 10),
+      .slice(0, 10) : [],
     activeSubscriptionCount: activeSubscriptions.length
   }
 }
 
 export async function getOverviewStatistics() {
-  const state = await buildStatisticsState()
-  const { projectedSubscriptions, baseCurrency, rates } = state
-  const timezone = state.appSettings.timezone
-  const today = formatDateInTimezone(new Date(), timezone)
-  const { monthlyTrend, upcomingByDay } = buildProjectedSeries(projectedSubscriptions, baseCurrency, rates, timezone, today)
+  const state = await buildStatisticsState(true)
+  const { today, prices } = state
+  const { monthlyTrend, upcomingByDay } = buildProjectedSeries(state.projectedEvents, prices, state.appSettings.timezone, today)
   // Both windows include today and end at the start of the next local day
   // after the last included date, regardless of when the dashboard was opened.
   const next7 = shiftCalendarDate(today, 7, 'day')
-  const next30 = shiftCalendarDate(today, 30, 'day')
-  const upcomingRenewals = projectedSubscriptions
-    .map(item => ({ item, day: formatDateInTimezone(item.nextRenewalDate, timezone) }))
-    .filter(({ day }) => day >= today && day < next30)
-    .sort((a, b) => a.item.nextRenewalDate.getTime() - b.item.nextRenewalDate.getTime())
+  const upcomingRenewals = state.upcoming
     .map(({ item, day }) => ({
       id: item.id,
       name: item.name,
       nextRenewalDate: day,
       amount: item.amount,
       currency: item.currency,
-      convertedAmount: convertAmount(item.amount, item.currency, baseCurrency, rates.baseCurrency, rates.rates),
+      convertedAmount: prices.get(item) ?? null,
       status: item.status
     }))
 
   return {
+    ...state.pricing,
     activeSubscriptions: state.activeSubscriptionCount,
     upcoming7Days: upcomingRenewals.filter(item => item.nextRenewalDate < next7).length,
     upcoming30Days: upcomingRenewals.length,
-    monthlyEstimatedBase: state.monthlyEstimatedBase,
-    yearlyEstimatedBase: state.yearlyEstimatedBase,
+    monthlyEstimatedBase: state.budgetSummary?.monthly.spent ?? null,
+    yearlyEstimatedBase: state.budgetSummary?.yearly.spent ?? null,
     monthlyBudgetBase: state.appSettings.monthlyBudgetBase,
     yearlyBudgetBase: state.appSettings.yearlyBudgetBase,
-    monthlyBudgetUsageRatio: state.budgetSummary.monthly.ratio,
-    yearlyBudgetUsageRatio: state.budgetSummary.yearly.ratio,
+    monthlyBudgetUsageRatio: state.budgetSummary?.monthly.ratio ?? null,
+    yearlyBudgetUsageRatio: state.budgetSummary?.yearly.ratio ?? null,
     budgetSummary: state.budgetSummary,
     tagBudgetSummary: state.appSettings.enableTagBudgets ? state.tagBudgetSummary : null,
     tagSpend: state.tagSpend,
@@ -405,10 +422,13 @@ export async function getOverviewStatistics() {
 }
 
 export async function getBudgetStatistics() {
-  const state = await buildStatisticsState()
+  const state = await buildStatisticsState(false)
 
   return {
+    ...state.pricing,
     enabledTagBudgets: state.appSettings.enableTagBudgets,
+    monthlyBudgetBase: state.appSettings.monthlyBudgetBase,
+    yearlyBudgetBase: state.appSettings.yearlyBudgetBase,
     budgetSummary: state.budgetSummary,
     tagBudgetSummary: state.appSettings.enableTagBudgets ? state.tagBudgetSummary : null,
     tagBudgetUsage: state.appSettings.enableTagBudgets ? state.tagBudgetUsage : []
