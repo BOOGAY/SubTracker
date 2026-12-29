@@ -22,6 +22,7 @@ import { prisma } from '../db'
 import { formatDateInTimezone, formatDateTimeInTimezone, parseDateInTimezone } from '../utils/timezone'
 import { getLocalLogoLibrary, getLogoStorageDir, saveImportedLogoBuffer } from './logo.service'
 import { getAppSettings, setSetting } from './settings.service'
+import { buildIdleAppriseSyncState, withAppriseSyncState } from './apprise-config.service'
 import { getSubscriptionOrder, setSubscriptionOrder } from './subscription-order.service'
 import { normalizeTagIds } from './tag.service'
 import { getPrimaryWebhookEndpoint } from './webhook.service'
@@ -798,7 +799,10 @@ async function restoreBusinessData(
     const tagBudgets = Object.fromEntries(Object.entries(manifest.data.settings.tagBudgets)
       .filter(([id]) => tagIdMap.has(id))
       .map(([id, budget]) => [tagIdMap.get(id)!, budget]))
-    for (const [key, value] of Object.entries({ ...manifest.data.settings, tagBudgets })) {
+    // The server-side key may still point at recipients configured after
+    // the export. Force synchronization before the next actual delivery.
+    const appriseConfig = withAppriseSyncState(manifest.data.settings.appriseConfig, buildIdleAppriseSyncState())
+    for (const [key, value] of Object.entries({ ...manifest.data.settings, tagBudgets, appriseConfig })) {
       if (!EXCLUDED_SETTING_KEYS.has(key)) await setSetting(key, value, tx)
     }
     await setSetting('notificationWebhook', manifest.data.notificationWebhook, tx)

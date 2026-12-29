@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import { requestNotificationText } from './notification-http'
 import {
   DEFAULT_NOTIFICATION_WEBHOOK_PAYLOAD_TEMPLATE,
@@ -366,6 +367,15 @@ async function sendWebhookGroup(
 
   try {
     const locale = await resolveWebhookLocale(context.locale)
+    const current = normalizeWebhookSettings(await getPrimaryWebhookEndpoint())
+    if (!isDeepStrictEqual(config, current)) {
+      // The request was not made. Leave its entries pending for the next
+      // scan, without counting an attempt or retrying successful groups.
+      return {
+        channel: 'webhook' as const, status: 'failed' as const,
+        message: getMessage(locale, 'api.errors.notifications.destinationChanged')
+      }
+    }
     const result = await sendWebhookRequest(config, {
       eventType: dispatchParams.eventType,
       payload: dispatchParams.payload

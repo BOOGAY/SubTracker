@@ -170,6 +170,39 @@ describe('business backup recovery against isolated SQLite and logo storage', ()
     expect(inspected.warnings.every(text => !text.startsWith('api.errors.'))).toBe(true)
   })
 
+  it.each(['append', 'replace'] as const)('invalidates the saved Apprise sync state on %s restore', async mode => {
+    const manifest = archive()
+    manifest.data.settings.appriseNotificationsEnabled = true
+    manifest.data.settings.appriseConfig = {
+      apiBaseUrl: 'https://apprise.example.com', key: 'stable', ignoreSsl: false,
+      targets: [{ id: 'target', name: 'Saved', url: 'mailto://saved@example.com', enabled: true }],
+      lastSyncStatus: 'synced', lastSyncAt: timestamp, lastSyncError: null
+    }
+    const { importToken } = await inspect(manifest)
+    const fetchStub = vi.fn<typeof fetch>().mockImplementation(async () => new Response('{}'))
+    vi.stubGlobal('fetch', fetchStub)
+    try {
+      await backup.commitSubtrackerBackup({ importToken, mode, restoreSettings: mode === 'append' })
+      expect(fetchStub).not.toHaveBeenCalled()
+      const { getSavedAppriseSettings } = await import('../../src/services/settings.service')
+      const { appriseConfig } = await getSavedAppriseSettings()
+      const { sendAppriseWithConfig } = await import('../../src/services/apprise-notification.service')
+      await sendAppriseWithConfig({ title: 'test', text: 'fixture' }, appriseConfig)
+      expect(fetchStub.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/add/stable', '/notify/stable'])
+      expect(String(fetchStub.mock.calls[0][1]?.body)).toContain('saved@example.com')
+      expect(appriseConfig).toMatchObject({ lastSyncStatus: 'idle', lastSyncAt: null, lastSyncError: null })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('preserves current notification sync state when appending without restoring settings', async () => {
+    const active = { ...archive().data.settings.appriseConfig, lastSyncStatus: 'synced', lastSyncAt: timestamp }
+    await db.setting.create({ data: { key: 'appriseConfig', valueJson: active } })
+    await restore('append')
+    expect((await db.setting.findUniqueOrThrow({ where: { key: 'appriseConfig' } })).valueJson).toEqual(active)
+  })
+
   it('maps budgets to reused tag IDs when restoring settings with append', async () => {
     const manifest = archive()
     const old = await db.tag.findFirstOrThrow()

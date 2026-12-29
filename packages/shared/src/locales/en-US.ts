@@ -1430,6 +1430,7 @@ Hard requirements:
       },
       notifications: {
         emailDisabledOrIncomplete: 'Email notifications are disabled or incomplete',
+        destinationChanged: 'The notification destination changed. This message was not sent.',
         pushplusDisabledOrIncomplete: 'PushPlus notifications are disabled or incomplete',
         telegramDisabledOrIncomplete: 'Telegram notifications are disabled or incomplete',
         serverchanDisabledOrIncomplete: 'ServerChan notifications are disabled or incomplete',

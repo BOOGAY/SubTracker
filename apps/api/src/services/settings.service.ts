@@ -118,6 +118,14 @@ function hasDirectForgotPasswordChannelEnabled(settings: {
   )
 }
 
+function resolveSmtpConfig(legacy: Partial<SettingsInput['smtpConfig']> | null, current: Partial<SettingsInput['smtpConfig']> | null) {
+  // Older installations may have migrated only some fields. Never inherit
+  // credentials when a partial configuration points to a different transport.
+  const transport = ['host', 'port', 'secure', 'username'] as const
+  const changed = legacy && current && transport.some(key => current[key] !== undefined && current[key] !== legacy[key])
+  return { ...DEFAULT_SMTP_CONFIG, ...(changed ? null : legacy), ...current }
+}
+
 export async function getAppSettings(db: SettingsDb = prisma): Promise<SettingsInput> {
   const rows = await db.setting.findMany()
   const settingsMap = new Map<string, unknown>(rows.map((row: { key: string; valueJson: unknown }) => [row.key, row.valueJson]))
@@ -148,7 +156,7 @@ export async function getAppSettings(db: SettingsDb = prisma): Promise<SettingsI
   const pushplusNotificationsEnabled = readSettingsValue(settingsMap, 'pushplusNotificationsEnabled', false)
   const telegramNotificationsEnabled = readSettingsValue(settingsMap, 'telegramNotificationsEnabled', false)
   const legacySmtpConfig = readSettingsValue<SettingsInput['smtpConfig'] | null>(settingsMap, 'emailConfig', null)
-  const smtpConfig = readSettingsValue<SettingsInput['smtpConfig']>(settingsMap, 'smtpConfig', legacySmtpConfig ?? DEFAULT_SMTP_CONFIG)
+  const smtpConfig = resolveSmtpConfig(legacySmtpConfig, readSettingsValue(settingsMap, 'smtpConfig', null))
   const resendConfig = readSettingsValue<SettingsInput['resendConfig']>(settingsMap, 'resendConfig', DEFAULT_RESEND_CONFIG)
   const pushplusConfig = readSettingsValue<SettingsInput['pushplusConfig']>(settingsMap, 'pushplusConfig', {
     token: '',
@@ -285,78 +293,41 @@ export async function getSavedAppriseSettings() {
   }
 }
 
-export async function getNotificationChannelSettings() {
-  const [
-    emailNotificationsEnabled,
-    emailProvider,
-    pushplusNotificationsEnabled,
-    telegramNotificationsEnabled,
-    serverchanNotificationsEnabled,
-    gotifyNotificationsEnabled,
-    barkNotificationsEnabled,
-    notifyxNotificationsEnabled,
-    appriseNotificationsEnabled,
-    smtpConfig,
-    legacySmtpConfig,
-    resendConfig,
-    pushplusConfig,
-    telegramConfig,
-    serverchanConfig,
-    gotifyConfig,
-    barkConfig,
-    notifyxConfig,
-    appriseConfig,
-    notificationTemplateConfig
-  ] =
-    await Promise.all([
-      getSetting('emailNotificationsEnabled', false),
-      getSetting<SettingsInput['emailProvider']>('emailProvider', 'smtp'),
-      getSetting('pushplusNotificationsEnabled', false),
-      getSetting('telegramNotificationsEnabled', false),
-      getSetting('serverchanNotificationsEnabled', false),
-      getSetting('gotifyNotificationsEnabled', false),
-      getSetting('barkNotificationsEnabled', false),
-      getSetting('notifyxNotificationsEnabled', false),
-      getSetting('appriseNotificationsEnabled', false),
-      getSetting<SettingsInput['smtpConfig']>('smtpConfig', DEFAULT_SMTP_CONFIG),
-      getSetting<SettingsInput['smtpConfig'] | null>('emailConfig', null),
-      getSetting<SettingsInput['resendConfig']>('resendConfig', DEFAULT_RESEND_CONFIG),
-      getSetting<SettingsInput['pushplusConfig']>('pushplusConfig', {
-        token: '',
-        topic: ''
-      }),
-      getSetting<SettingsInput['telegramConfig']>('telegramConfig', {
-        botToken: '',
-        chatId: ''
-      }),
-      getSetting<SettingsInput['serverchanConfig']>('serverchanConfig', DEFAULT_SERVERCHAN_CONFIG),
-      getSetting<SettingsInput['gotifyConfig']>('gotifyConfig', DEFAULT_GOTIFY_CONFIG),
-      getSetting<SettingsInput['barkConfig']>('barkConfig', DEFAULT_BARK_CONFIG),
-      getSetting<SettingsInput['notifyxConfig']>('notifyxConfig', DEFAULT_NOTIFYX_CONFIG),
-      getSetting<SettingsInput['appriseConfig']>('appriseConfig', DEFAULT_APPRISE_CONFIG),
-      getSetting<SettingsInput['notificationTemplateConfig']>('notificationTemplateConfig', DEFAULT_NOTIFICATION_TEMPLATE_CONFIG)
-    ])
+const channelDefaults = {
+  emailNotificationsEnabled: false,
+  emailProvider: 'smtp' as SettingsInput['emailProvider'],
+  pushplusNotificationsEnabled: false,
+  telegramNotificationsEnabled: false,
+  serverchanNotificationsEnabled: false,
+  gotifyNotificationsEnabled: false,
+  barkNotificationsEnabled: false,
+  notifyxNotificationsEnabled: false,
+  appriseNotificationsEnabled: false,
+  smtpConfig: DEFAULT_SMTP_CONFIG,
+  resendConfig: DEFAULT_RESEND_CONFIG,
+  pushplusConfig: { token: '', topic: '' },
+  telegramConfig: { botToken: '', chatId: '' },
+  serverchanConfig: DEFAULT_SERVERCHAN_CONFIG,
+  gotifyConfig: DEFAULT_GOTIFY_CONFIG,
+  barkConfig: DEFAULT_BARK_CONFIG,
+  notifyxConfig: DEFAULT_NOTIFYX_CONFIG,
+  appriseConfig: DEFAULT_APPRISE_CONFIG,
+  notificationTemplateConfig: DEFAULT_NOTIFICATION_TEMPLATE_CONFIG
+}
 
+export async function getNotificationChannelSettings() {
+  // Read one consistent snapshot without pulling in unrelated settings or
+  // delivery history. Match the settings page's legacy SMTP handling.
+  const rows = await prisma.setting.findMany({
+    where: { key: { in: [...Object.keys(channelDefaults), 'emailConfig'] } },
+    select: { key: true, valueJson: true }
+  })
+  const { emailConfig, ...values } = Object.fromEntries(rows.map(row => [row.key, row.valueJson]))
   return {
-    emailNotificationsEnabled,
-    emailProvider,
-    pushplusNotificationsEnabled,
-    telegramNotificationsEnabled,
-    serverchanNotificationsEnabled,
-    gotifyNotificationsEnabled,
-    barkNotificationsEnabled,
-    notifyxNotificationsEnabled,
-    appriseNotificationsEnabled,
-    smtpConfig: legacySmtpConfig ? { ...DEFAULT_SMTP_CONFIG, ...legacySmtpConfig, ...smtpConfig } : smtpConfig,
-    resendConfig,
-    pushplusConfig,
-    telegramConfig,
-    serverchanConfig,
-    gotifyConfig,
-    barkConfig,
-    notifyxConfig,
-    appriseConfig: AppriseConfigSchema.parse(appriseConfig),
-    notificationTemplateConfig
+    ...channelDefaults,
+    ...values,
+    smtpConfig: resolveSmtpConfig(emailConfig as SettingsInput['smtpConfig'], values.smtpConfig as SettingsInput['smtpConfig']),
+    appriseConfig: AppriseConfigSchema.parse(values.appriseConfig ?? DEFAULT_APPRISE_CONFIG)
   }
 }
 

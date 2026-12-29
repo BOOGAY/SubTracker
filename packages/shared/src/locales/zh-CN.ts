@@ -1428,6 +1428,7 @@ export default {
       },
       notifications: {
         emailDisabledOrIncomplete: '邮箱通知未启用或配置不完整',
+        destinationChanged: '通知接收方已变更，本次消息未发送。',
         pushplusDisabledOrIncomplete: 'PushPlus 通知未启用或配置不完整',
         telegramDisabledOrIncomplete: 'Telegram 通知未启用或配置不完整',
         serverchanDisabledOrIncomplete: 'Server 酱通知未启用或配置不完整',

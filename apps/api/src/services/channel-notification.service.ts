@@ -1,4 +1,5 @@
 import { NOTIFICATION_TIMEOUT_MS, readNotificationText, requestNotificationText } from './notification-http'
+import { isDeepStrictEqual } from 'node:util'
 import nodemailer from 'nodemailer'
 import {
   DEFAULT_RESEND_API_URL,
@@ -361,14 +362,40 @@ const DIRECT_SENDERS: Record<DirectChannel, Sender> = {
   })
 }
 
+function isEnabled(channel: DirectChannel, settings: ChannelSettings) {
+  return settings[`${channel}NotificationsEnabled`] &&
+    (channel !== 'apprise' || hasEnabledAppriseTargets(settings.appriseConfig))
+}
+
+async function sendToSavedDestination(
+  channel: DirectChannel,
+  message: DirectNotificationMessage,
+  settings: ChannelSettings,
+  locale: AppLocale
+) {
+  // Apprise has its own queue and checks again before each outbound request.
+  // Never redirect an older message to a newly configured recipient.
+  if (channel !== 'apprise') {
+    const current = await getNotificationChannelSettings()
+    const key = channel === 'email'
+      ? (settings.emailProvider === 'resend' ? 'resendConfig' : 'smtpConfig')
+      : `${channel}Config` as const
+    if (!isEnabled(channel, current) ||
+        (channel === 'email' && current.emailProvider !== settings.emailProvider) ||
+        !isDeepStrictEqual(current[key], settings[key])) {
+      throw new Error(getMessage(locale, 'api.errors.notifications.destinationChanged'))
+    }
+  }
+  await DIRECT_SENDERS[channel](message, settings, locale)
+}
+
 async function dispatchDirectChannelNotification(
   params: NotificationDispatchParams,
   channel: DirectChannel,
   settings: ChannelSettings,
   locale: AppLocale
 ): Promise<NotificationChannelResult> {
-  if (!settings[`${channel}NotificationsEnabled`] ||
-      (channel === 'apprise' && !hasEnabledAppriseTargets(settings.appriseConfig))) {
+  if (!isEnabled(channel, settings)) {
     return { channel, status: 'skipped', message: channel + '_disabled' }
   }
 
@@ -385,7 +412,7 @@ async function dispatchDirectChannelNotification(
       templateConfig: settings.notificationTemplateConfig,
       customTemplate: dispatchParams.customTemplate
     })
-    await DIRECT_SENDERS[channel](message, settings, locale)
+    await sendToSavedDestination(channel, message, settings, locale)
     await markNotificationEntriesSent(channel, dispatchParams)
     return { channel, status: 'success' }
   })
@@ -742,6 +769,16 @@ export async function dispatchNotificationEvent(
   const results: NotificationChannelResult[] = []
   const locale = await resolveNotificationLocale(context.locale)
 
+  // Capture recipients before the first outbound operation. A slow webhook
+  // must not redirect an already prepared event to a new destination.
+  let settings: ChannelSettings | undefined
+  let initialError: unknown
+  try {
+    settings = await getNotificationChannelSettings()
+  } catch (error) {
+    initialError = error
+  }
+
   try {
     const webhookResult = await dispatchWebhookEvent(params, { locale })
     results.push(webhookResult)
@@ -755,9 +792,9 @@ export async function dispatchNotificationEvent(
 
   // Cache the first successful read. A transient read error must not poison
   // the remaining channels in this event.
-  let settings: ChannelSettings | undefined
   for (const channel of Object.keys(DIRECT_SENDERS) as DirectChannel[]) {
     try {
+      if (!settings && channel === 'email') throw initialError
       settings ??= await getNotificationChannelSettings()
       results.push(await dispatchDirectChannelNotification(params, channel, settings, locale))
     } catch (error) {
@@ -844,127 +881,20 @@ export async function sendForgotPasswordVerificationCode(
       templateConfig: settings.notificationTemplateConfig
     })
 
-  if (settings.emailNotificationsEnabled) {
+  for (const channel of Object.keys(DIRECT_SENDERS) as DirectChannel[]) {
+    if (!isEnabled(channel, settings)) {
+      results.push({ channel, status: 'skipped', message: channel + '_disabled' })
+      continue
+    }
     try {
-      await sendEmailWithProvider(buildChannelMessage('email'), settings.emailProvider, settings.smtpConfig, settings.resendConfig)
-      results.push({ channel: 'email', status: 'success' })
+      await sendToSavedDestination(channel, buildChannelMessage(channel), settings, locale)
+      results.push({ channel, status: 'success' })
     } catch (error) {
       results.push({
-        channel: 'email',
-        status: 'failed',
-        message: error instanceof Error ? error.message : 'email_dispatch_failed'
+        channel, status: 'failed',
+        message: error instanceof Error ? error.message : channel + '_dispatch_failed'
       })
     }
-  } else {
-    results.push({ channel: 'email', status: 'skipped', message: 'email_disabled' })
-  }
-
-  if (settings.pushplusNotificationsEnabled) {
-    try {
-      await sendPushplusWithConfig(buildChannelMessage('pushplus'), settings.pushplusConfig)
-      results.push({ channel: 'pushplus', status: 'success' })
-    } catch (error) {
-      results.push({
-        channel: 'pushplus',
-        status: 'failed',
-        message: error instanceof Error ? error.message : 'pushplus_dispatch_failed'
-      })
-    }
-  } else {
-    results.push({ channel: 'pushplus', status: 'skipped', message: 'pushplus_disabled' })
-  }
-
-  if (settings.telegramNotificationsEnabled) {
-    try {
-      await sendTelegramWithConfig(buildChannelMessage('telegram'), settings.telegramConfig)
-      results.push({ channel: 'telegram', status: 'success' })
-    } catch (error) {
-      results.push({
-        channel: 'telegram',
-        status: 'failed',
-        message: error instanceof Error ? error.message : 'telegram_dispatch_failed'
-      })
-    }
-  } else {
-    results.push({ channel: 'telegram', status: 'skipped', message: 'telegram_disabled' })
-  }
-
-  if (settings.serverchanNotificationsEnabled) {
-    try {
-      await sendServerchanWithConfig(buildChannelMessage('serverchan'), settings.serverchanConfig)
-      results.push({ channel: 'serverchan', status: 'success' })
-    } catch (error) {
-      results.push({
-        channel: 'serverchan',
-        status: 'failed',
-        message: error instanceof Error ? error.message : 'serverchan_dispatch_failed'
-      })
-    }
-  } else {
-    results.push({ channel: 'serverchan', status: 'skipped', message: 'serverchan_disabled' })
-  }
-
-  if (settings.gotifyNotificationsEnabled) {
-    try {
-      await sendGotifyWithConfig(buildChannelMessage('gotify'), settings.gotifyConfig, locale)
-      results.push({ channel: 'gotify', status: 'success' })
-    } catch (error) {
-      results.push({
-        channel: 'gotify',
-        status: 'failed',
-        message: error instanceof Error ? error.message : 'gotify_dispatch_failed'
-      })
-    }
-  } else {
-    results.push({ channel: 'gotify', status: 'skipped', message: 'gotify_disabled' })
-  }
-
-  if (settings.barkNotificationsEnabled) {
-    try {
-      await sendBarkWithConfig(buildChannelMessage('bark'), settings.barkConfig, locale)
-      results.push({ channel: 'bark', status: 'success' })
-    } catch (error) {
-      results.push({
-        channel: 'bark',
-        status: 'failed',
-        message: error instanceof Error ? error.message : 'bark_dispatch_failed'
-      })
-    }
-  } else {
-    results.push({ channel: 'bark', status: 'skipped', message: 'bark_disabled' })
-  }
-
-  if (settings.notifyxNotificationsEnabled) {
-    try {
-      await sendNotifyxWithConfig(buildChannelMessage('notifyx'), settings.notifyxConfig)
-      results.push({ channel: 'notifyx', status: 'success' })
-    } catch (error) {
-      results.push({
-        channel: 'notifyx',
-        status: 'failed',
-        message: error instanceof Error ? error.message : 'notifyx_dispatch_failed'
-      })
-    }
-  } else {
-    results.push({ channel: 'notifyx', status: 'skipped', message: 'notifyx_disabled' })
-  }
-
-  if (settings.appriseNotificationsEnabled && hasEnabledAppriseTargets(settings.appriseConfig)) {
-    try {
-      await sendAppriseWithConfig(buildChannelMessage('apprise'), settings.appriseConfig, {
-        locale,
-        syncBeforeSend: settings.appriseConfig.lastSyncStatus !== 'synced'
-      })
-      results.push({ channel: 'apprise', status: 'success' })
-    } catch (error) {
-      results.push({
-        channel: 'apprise',
-        status: 'failed',
-        message: error instanceof Error ? error.message : 'apprise_dispatch_failed'
-      })
-    }
-  } else {
-    results.push({ channel: 'apprise', status: 'skipped', message: 'apprise_disabled' })
   }
 
   return results

@@ -95,6 +95,121 @@ async function manual(dryRun = false) {
 }
 
 describe('overlapping scheduled and manual reminders', () => {
+  it.each(['disabled', 'moved', 'unchanged'] as const)('rechecks a %s Telegram destination after email', async change => {
+    const initial = { botToken: 'fixture', chatId: 'before' }
+    await settings.setSetting('telegramNotificationsEnabled', true)
+    await settings.setSetting('telegramConfig', initial)
+    const transport = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ ok: true }))
+    vi.stubGlobal('fetch', transport)
+    sendMail.mockImplementationOnce(async () => {
+      if (change === 'disabled') await settings.setSetting('telegramNotificationsEnabled', false)
+      if (change === 'moved') await settings.setSetting('telegramConfig', { ...initial, chatId: 'after' })
+      if (change === 'unchanged') await settings.setSetting('monthlyBudgetBase', 12)
+    })
+    try {
+      await scan(now)
+      expect(sendMail).toHaveBeenCalledOnce()
+      expect(transport).toHaveBeenCalledTimes(change === 'unchanged' ? 1 : 0)
+      if (change === 'moved') {
+        await scan(now)
+        expect(sendMail).toHaveBeenCalledOnce()
+        expect(transport).toHaveBeenCalledOnce()
+        expect(JSON.parse(String(transport.mock.calls[0][1]?.body)).chat_id).toBe('after')
+      }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('does not forward a password recovery message to a replaced or disabled destination', async () => {
+    await settings.setSetting('telegramNotificationsEnabled', true)
+    await settings.setSetting('telegramConfig', { botToken: 'fixture', chatId: 'before' })
+    await settings.setSetting('pushplusNotificationsEnabled', true)
+    await settings.setSetting('pushplusConfig', { token: 'fixture', topic: '' })
+    const transport = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ ok: true, code: 200 }))
+    vi.stubGlobal('fetch', transport)
+    sendMail.mockImplementationOnce(async () => {
+      await settings.setSetting('pushplusNotificationsEnabled', false)
+      await settings.setSetting('telegramConfig', { botToken: 'fixture', chatId: 'new' })
+    })
+    try {
+      const { sendForgotPasswordVerificationCode } = await import('../../src/services/channel-notification.service')
+      const results = await sendForgotPasswordVerificationCode({ username: 'demo', code: 'fixture', expiresInMinutes: 5 })
+      expect(transport).not.toHaveBeenCalled()
+      expect(results.find(item => item.channel === 'email')?.status).toBe('success')
+      expect(results.find(item => item.channel === 'telegram')?.status).not.toBe('success')
+      expect(results.find(item => item.channel === 'pushplus')?.status).not.toBe('success')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('takes the direct channel snapshot before a slow webhook so a changed recipient gets no stale event', async () => {
+    await settings.setSetting('telegramNotificationsEnabled', true)
+    await settings.setSetting('telegramConfig', { botToken: 'fixture', chatId: 'original' })
+    const transport = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({ ok: true }))
+    vi.stubGlobal('fetch', transport)
+    let pending: ServerResponse | undefined
+    respond = res => { pending = res }
+    const job = scan(now)
+    try {
+      await vi.waitFor(() => expect(pending).toBeDefined())
+      await settings.setSetting('telegramConfig', { botToken: 'fixture', chatId: 'replacement' })
+    } finally {
+      pending?.end('ok')
+      await job
+      vi.unstubAllGlobals()
+    }
+    expect(transport).not.toHaveBeenCalled()
+    expect(sendMail).toHaveBeenCalledOnce()
+  })
+
+  it('stops later currency groups when the webhook is disabled and resumes only the unsent group', async () => {
+    await subscribe('Bravo')
+    await db.subscription.update({ where: { id: 'Bravo' }, data: { currency: 'USD' } })
+    const webhook = {
+      enabled: true, url: sink, requestMethod: 'POST', headers: 'Content-Type: text/plain',
+      payloadTemplate: '{{subscription_amount}} {{subscription_currency}}', ignoreSsl: false
+    }
+    await settings.setSetting('notificationWebhook', webhook)
+    let pending: ServerResponse | undefined
+    respond = res => {
+      if (pending) res.end('unexpected')
+      else pending = res
+    }
+    const first = scan(now)
+    try {
+      await vi.waitFor(() => expect(pending).toBeDefined())
+      await settings.setSetting('notificationWebhook', { ...webhook, enabled: false })
+    } finally {
+      pending?.end('ok')
+      await first
+    }
+    expect(bodies).toHaveLength(1)
+    expect(await db.webhookDelivery.count({ where: { status: 'success' } })).toBe(1)
+    expect(await db.webhookDelivery.count({ where: { attemptCount: { gt: 0 } } })).toBe(1)
+    await settings.setSetting('notificationWebhook', webhook)
+    respond = res => { res.end('ok') }
+    await scan(now)
+    expect([...bodies].sort()).toEqual(['10 CNY', '10 USD'])
+    expect(await db.webhookDelivery.count({ where: { status: 'success', attemptCount: 1 } })).toBe(2)
+  })
+
+  it('keeps legacy SMTP fields for partial migrations but honors explicit clears', async () => {
+    const legacy = (await settings.getNotificationChannelSettings()).smtpConfig
+    await settings.setSetting('emailConfig', legacy)
+    await settings.setSetting('smtpConfig', { to: 'updated@example.invalid' })
+    for (const snapshot of [await settings.getNotificationChannelSettings(), await settings.getAppSettings()]) {
+      expect(snapshot.smtpConfig).toEqual({ ...legacy, to: 'updated@example.invalid' })
+    }
+    await settings.setSetting('smtpConfig', { ...legacy, host: '', password: '', to: '' })
+    expect((await settings.getNotificationChannelSettings()).smtpConfig).toMatchObject({ host: '', password: '', to: '' })
+    await settings.setSetting('smtpConfig', { host: 'other.example.invalid' })
+    for (const snapshot of [await settings.getNotificationChannelSettings(), await settings.getAppSettings()]) {
+      expect(snapshot.smtpConfig).toMatchObject({ host: 'other.example.invalid', username: '', password: '', to: '' })
+    }
+  })
+
   it('uses the actual scan minute when auto-renewal crosses the reminder time', async () => {
     const { startSchedulers } = await import('../../src/services/scheduler.service')
     const subscriptions = await import('../../src/services/subscription.service')
