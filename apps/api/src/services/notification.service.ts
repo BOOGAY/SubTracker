@@ -62,6 +62,7 @@ export type NotificationScanOverrides = Partial<
 > & {
   dryRun?: boolean
   includeDebugCandidates?: boolean
+  skipDueAutoRenew?: boolean
   locale?: AppLocale
 }
 
@@ -360,6 +361,9 @@ export async function scanRenewalNotifications(
     where: {
       status: { in: ['active', 'expired'] },
       webhookEnabled: true,
+      ...(overrides.skipDueAutoRenew ? {
+        AND: [{ OR: [{ autoRenew: false }, { nextRenewalDate: { gt: endOfDayDateInTimezone(today, appSettings.timezone) } }] }]
+      } : {}),
       OR: [
         { nextRenewalDate: { gte: queryStart, lte: defaultRuleQueryEnd } },
         // Explicit rules are not limited to the default or legacy window.

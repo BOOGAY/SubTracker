@@ -66,8 +66,8 @@ type NotificationMergedPayload = {
   name: string
   nextRenewalDate: string
   notifyDaysBefore: number
-  amount: number
-  currency: string
+  amount: number | null
+  currency: string | null
   status: string
   tagNames: string[]
   websiteUrl: string
@@ -127,6 +127,8 @@ export function buildMergedPayload(entries: NotificationDedupEntry[], locale: Ap
   const sections = buildMergedSummarySections(entries, locale)
   const flattenedSubscriptions = sections.flatMap((section) => section.subscriptions)
   const hasOverdue = sections.some((section) => section.eventType === 'subscription.overdue')
+  const currency = flattenedSubscriptions[0]?.currency
+  const homogeneous = currency && flattenedSubscriptions.every(item => item.currency === currency)
 
   return {
     merged: true,
@@ -135,8 +137,8 @@ export function buildMergedPayload(entries: NotificationDedupEntry[], locale: Ap
     name: getMessage(locale, 'notifications.merge.summaryName', { count: flattenedSubscriptions.length }),
     nextRenewalDate: flattenedSubscriptions[0]?.nextRenewalDate ?? '',
     notifyDaysBefore: 0,
-    amount: flattenedSubscriptions.reduce((sum, item) => sum + item.amount, 0),
-    currency: flattenedSubscriptions[0]?.currency ?? 'CNY',
+    amount: homogeneous ? flattenedSubscriptions.reduce((sum, item) => sum + item.amount, 0) : null,
+    currency: homogeneous ? currency : null,
     status: hasOverdue ? 'expired' : flattenedSubscriptions[0]?.status ?? 'active',
     tagNames: [],
     websiteUrl: '',
@@ -152,6 +154,36 @@ export function buildMergedPayload(entries: NotificationDedupEntry[], locale: Ap
 
 export function buildMergedPeriodKey(entries: Array<Pick<NotificationDedupEntry, 'periodKey'>>) {
   return entries.map((entry) => entry.periodKey).sort().join('|')
+}
+
+// The persistent dedup records only prove completed sends. Protect the window
+// from the first lookup through the final write in this API process as well.
+const delivering = new Set<string>()
+
+export async function withDeliveryClaim<T>(
+  channel: string,
+  params: NotificationDispatchParams,
+  deliver: (available: NotificationDispatchParams | null) => Promise<T>
+): Promise<T> {
+  const claimed: string[] = []
+  const take = (entry: Pick<NotificationDispatchParams, 'eventType' | 'resourceKey' | 'periodKey'>) => {
+    const key = JSON.stringify([channel, entry.eventType, entry.resourceKey, entry.periodKey])
+    if (delivering.has(key)) return false
+    delivering.add(key)
+    claimed.push(key)
+    return true
+  }
+  try {
+    const entries = params.dedupEntries
+    if (!entries?.length) return await deliver(take(params) ? params : null)
+    // A manual scan can overlap only part of a scheduled summary. Never
+    // mark a sibling as sent just because the other delivery is in flight.
+    const available = entries.filter(take)
+    if (available.length === entries.length) return await deliver(params)
+    return await deliver(available.length ? buildDispatchParamsFromDedupEntries(available) : null)
+  } finally {
+    for (const key of claimed) delivering.delete(key)
+  }
 }
 
 export function buildDispatchParamsFromDedupEntries(
@@ -183,7 +215,7 @@ export function buildDispatchParamsFromDedupEntries(
       : 'subscription.reminder_due',
     resourceKey: fallback?.resourceKey ?? 'subscriptions:scan-summary',
     periodKey: fallback?.periodKey ?? `summary:${buildMergedPeriodKey(entries)}`,
-    payload: buildMergedPayload(entries),
+    payload: buildMergedPayload(entries, fallback?.locale),
     dedupEntries: entries
   }
 }

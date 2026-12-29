@@ -1,5 +1,4 @@
-import http from 'node:http'
-import https from 'node:https'
+import { NOTIFICATION_TIMEOUT_MS, readNotificationText, requestNotificationText } from './notification-http'
 import {
   DEFAULT_APP_LOCALE,
   getMessage,
@@ -57,6 +56,7 @@ async function requestApprise(
 
   if (!options.ignoreSsl) {
     const response = await fetch(requestUrl, {
+      signal: AbortSignal.timeout(NOTIFICATION_TIMEOUT_MS),
       method: options.method,
       headers,
       body: options.body
@@ -64,43 +64,14 @@ async function requestApprise(
 
     return {
       status: response.status,
-      text: await response.text()
+      text: await readNotificationText(response, true)
     }
   }
 
-  const transport = requestUrl.protocol === 'https:' ? https : http
-
-  return new Promise((resolve, reject) => {
-    const req = transport.request(
-      requestUrl,
-      {
-        method: options.method,
-        headers: options.body
-          ? {
-              ...headers,
-              'Content-Length': Buffer.byteLength(options.body).toString()
-            }
-          : headers,
-        ...(requestUrl.protocol === 'https:' ? { agent: new https.Agent({ rejectUnauthorized: false }) } : {})
-      },
-      (res) => {
-        const chunks: Buffer[] = []
-        res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
-        res.on('end', () => {
-          resolve({
-            status: res.statusCode ?? 0,
-            text: Buffer.concat(chunks).toString('utf8')
-          })
-        })
-      }
-    )
-
-    req.on('error', reject)
-    if (options.body) {
-      req.write(options.body)
-    }
-    req.end()
+  const result = await requestNotificationText(requestUrl, {
+    method: options.method, headers, body: options.body, ignoreSsl: options.ignoreSsl
   })
+  return { status: result.statusCode, text: result.responseBody }
 }
 
 function ensureAppriseConfigReady(config: AppriseConfigInput) {

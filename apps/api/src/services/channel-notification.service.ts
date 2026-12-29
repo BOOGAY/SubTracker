@@ -1,5 +1,4 @@
-import http from 'node:http'
-import https from 'node:https'
+import { NOTIFICATION_TIMEOUT_MS, readNotificationText, requestNotificationText } from './notification-http'
 import nodemailer from 'nodemailer'
 import {
   DEFAULT_RESEND_API_URL,
@@ -27,6 +26,7 @@ import { formatDateInTimezone } from '../utils/timezone'
 import { prisma } from '../db'
 import {
   buildDispatchParamsFromDedupEntries,
+  withDeliveryClaim,
   type NotificationDedupEntry,
   type NotificationDispatchParams
 } from './notification-merge.service'
@@ -114,8 +114,8 @@ export async function cleanupOldNotificationDedupSettings(
   retentionDays = NOTIFICATION_DEDUP_RETENTION_DAYS
 ) {
   const cutoff = new Date(now.getTime() - retentionDays * 24 * 60 * 60 * 1000)
-  // A failing channel can keep a plan on the same period beyond the normal
-  // retention window. Other channels must not resend that period on cleanup.
+  // A failing channel or a pause can keep a plan on the same period beyond
+  // the retention window. Resume must not resend that period on cleanup.
   const marker = ':subscription.reminder_due:notification-plan:'
   const expired = await prisma.setting.findMany({
     where: {
@@ -128,7 +128,6 @@ export async function cleanupOldNotificationDedupSettings(
   if (expired.length) {
     const timezone = await getAppTimezone()
     const plans = await prisma.notificationPlan.findMany({
-      where: { enabled: true },
       select: { id: true, nextDate: true, notifyTime: true }
     })
     const current = new Set(plans.map((plan) =>
@@ -278,6 +277,9 @@ async function sendSmtpEmailWithConfig(message: DirectNotificationMessage, confi
     host,
     port,
     secure,
+    connectionTimeout: NOTIFICATION_TIMEOUT_MS,
+    greetingTimeout: NOTIFICATION_TIMEOUT_MS,
+    socketTimeout: 2 * NOTIFICATION_TIMEOUT_MS,
     auth: {
       user: username,
       pass: password
@@ -304,6 +306,7 @@ async function sendResendEmailWithConfig(message: DirectNotificationMessage, con
   }
 
   const response = await fetch(apiBaseUrl, {
+    signal: AbortSignal.timeout(NOTIFICATION_TIMEOUT_MS),
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -321,7 +324,7 @@ async function sendResendEmailWithConfig(message: DirectNotificationMessage, con
     })
   })
 
-  const rawText = await response.text()
+  const rawText = await readNotificationText(response, true)
   if (!response.ok) {
     throw new Error(
       `${getMessage(DEFAULT_APP_LOCALE, 'api.errors.notifications.resendRequestFailed')}: HTTP ${response.status}${rawText ? ` ${rawText}` : ''}`.trim()
@@ -369,20 +372,23 @@ async function dispatchDirectChannelNotification(
     return { channel, status: 'skipped', message: channel + '_disabled' }
   }
 
-  const pendingEntries = await resolvePendingNotificationEntries(channel, params)
-  const dispatchParams = resolveDispatchParamsForChannel(params, pendingEntries)
-  if (!dispatchParams) {
-    return { channel, status: 'skipped', message: channel + '_already_sent' }
-  }
+  return withDeliveryClaim<NotificationChannelResult>(channel, params, async available => {
+    if (!available) return { channel, status: 'skipped', message: channel + '_in_progress' }
+    const pendingEntries = await resolvePendingNotificationEntries(channel, available)
+    const dispatchParams = resolveDispatchParamsForChannel(available, pendingEntries)
+    if (!dispatchParams) {
+      return { channel, status: 'skipped', message: channel + '_already_sent' }
+    }
 
-  const message = buildNotificationMessage(dispatchParams, locale, {
-    group: CHANNEL_TEMPLATE_GROUPS[channel],
-    templateConfig: settings.notificationTemplateConfig,
-    customTemplate: dispatchParams.customTemplate
+    const message = buildNotificationMessage(dispatchParams, locale, {
+      group: CHANNEL_TEMPLATE_GROUPS[channel],
+      templateConfig: settings.notificationTemplateConfig,
+      customTemplate: dispatchParams.customTemplate
+    })
+    await DIRECT_SENDERS[channel](message, settings, locale)
+    await markNotificationEntriesSent(channel, dispatchParams)
+    return { channel, status: 'success' }
   })
-  await DIRECT_SENDERS[channel](message, settings, locale)
-  await markNotificationEntriesSent(channel, dispatchParams)
-  return { channel, status: 'success' }
 }
 
 function extractPushplusShortCode(data: unknown): string | undefined {
@@ -414,6 +420,7 @@ async function sendPushplusWithConfig(
   }
 
   const response = await fetch('https://www.pushplus.plus/send', {
+    signal: AbortSignal.timeout(NOTIFICATION_TIMEOUT_MS),
     method: 'POST',
     headers: {
       'Content-Type': 'application/json'
@@ -427,7 +434,7 @@ async function sendPushplusWithConfig(
     })
   })
 
-  const rawText = await response.text()
+  const rawText = await readNotificationText(response)
   if (!response.ok) {
     throw new Error(
       `${getMessage(DEFAULT_APP_LOCALE, 'api.errors.notifications.pushplusRequestFailed')}: HTTP ${response.status}${rawText ? ` ${rawText}` : ''}`.trim()
@@ -463,6 +470,7 @@ async function sendTelegramWithConfig(message: DirectNotificationMessage, config
   const bodyMarkdown = buildTelegramMarkdownV2FromMarkdown(message.markdown || message.text)
 
   const response = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+    signal: AbortSignal.timeout(NOTIFICATION_TIMEOUT_MS),
     method: 'POST',
     headers: {
       'Content-Type': 'application/json'
@@ -474,7 +482,7 @@ async function sendTelegramWithConfig(message: DirectNotificationMessage, config
     })
   })
 
-  const rawText = await response.text()
+  const rawText = await readNotificationText(response)
   if (!response.ok) {
     throw new Error(
       `${getMessage(DEFAULT_APP_LOCALE, 'api.errors.notifications.telegramRequestFailed')}: HTTP ${response.status}${rawText ? ` ${rawText}` : ''}`.trim()
@@ -518,6 +526,7 @@ async function sendServerchanWithConfig(message: DirectNotificationMessage, conf
   })
 
   const response = await fetch(url, {
+    signal: AbortSignal.timeout(NOTIFICATION_TIMEOUT_MS),
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded'
@@ -525,7 +534,7 @@ async function sendServerchanWithConfig(message: DirectNotificationMessage, conf
     body
   })
 
-  const rawText = await response.text()
+  const rawText = await readNotificationText(response)
   if (!response.ok) {
     throw new Error(
       `${getMessage(DEFAULT_APP_LOCALE, 'api.errors.notifications.serverchanRequestFailed')}: HTTP ${response.status}${rawText ? ` ${rawText}` : ''}`.trim()
@@ -555,8 +564,6 @@ async function sendGotifyWithConfig(message: DirectNotificationMessage, config: 
     throw new Error(getMessage(DEFAULT_APP_LOCALE, 'api.errors.notifications.gotifyDisabledOrIncomplete'))
   }
 
-  const isHttps = target.protocol === 'https:'
-  const transport = isHttps ? https : http
   const payload = JSON.stringify({
     title: message.title,
     message: message.markdown || message.text,
@@ -571,40 +578,14 @@ async function sendGotifyWithConfig(message: DirectNotificationMessage, config: 
   })
   const requestUrl = new URL(`/message?token=${encodeURIComponent(token)}`, target.toString())
 
-  return new Promise<void>((resolve, reject) => {
-    const req = transport.request(
-      requestUrl,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(payload).toString()
-        },
-        ...(isHttps ? { agent: new https.Agent({ rejectUnauthorized: !config.ignoreSsl }) } : {})
-      },
-      (res) => {
-        const chunks: Buffer[] = []
-        res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
-        res.on('end', () => {
-          const rawText = Buffer.concat(chunks).toString('utf8')
-          const statusCode = res.statusCode ?? 0
-          if (statusCode < 200 || statusCode >= 300) {
-            reject(
-              new Error(
-                `${getMessage(DEFAULT_APP_LOCALE, 'api.errors.notifications.gotifyRequestFailed')}: HTTP ${statusCode}${rawText ? ` ${rawText}` : ''}`.trim()
-              )
-            )
-            return
-          }
-          resolve()
-        })
-      }
-    )
-
-    req.on('error', reject)
-    req.write(payload)
-    req.end()
+  const { statusCode, responseBody } = await requestNotificationText(requestUrl, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: payload, ignoreSsl: config.ignoreSsl
   })
+  if (statusCode < 200 || statusCode >= 300) {
+    throw new Error(
+      `${getMessage(DEFAULT_APP_LOCALE, 'api.errors.notifications.gotifyRequestFailed')}: HTTP ${statusCode}${responseBody ? ` ${responseBody}` : ''}`.trim()
+    )
+  }
 }
 
 function normalizeMarkdownNotificationText(text: string) {
@@ -683,6 +664,7 @@ async function sendBarkWithConfig(
   const requestTarget = buildBarkRequestTarget(serverUrl, deviceKey, locale)
 
   const response = await fetch(requestTarget.url, {
+    signal: AbortSignal.timeout(NOTIFICATION_TIMEOUT_MS),
     method: 'POST',
     headers: requestTarget.headers,
     body: JSON.stringify({
@@ -693,7 +675,7 @@ async function sendBarkWithConfig(
     })
   })
 
-  const rawText = await response.text()
+  const rawText = await readNotificationText(response)
   if (!response.ok) {
     throw new Error(
       `${getMessage(DEFAULT_APP_LOCALE, 'api.errors.notifications.barkRequestFailed')}: HTTP ${response.status}${rawText ? ` ${rawText}` : ''}`.trim()
@@ -719,6 +701,7 @@ async function sendNotifyxWithConfig(message: DirectNotificationMessage, config:
   }
 
   const response = await fetch(`https://www.notifyx.cn/api/v1/send/${encodeURIComponent(apiKey)}`, {
+    signal: AbortSignal.timeout(NOTIFICATION_TIMEOUT_MS),
     method: 'POST',
     headers: {
       'Content-Type': 'application/json'
@@ -731,7 +714,7 @@ async function sendNotifyxWithConfig(message: DirectNotificationMessage, config:
     })
   })
 
-  const rawText = await response.text()
+  const rawText = await readNotificationText(response)
   if (!response.ok) {
     throw new Error(
       `${getMessage(DEFAULT_APP_LOCALE, 'api.errors.notifications.notifyxRequestFailed')}: HTTP ${response.status}${rawText ? ` ${rawText}` : ''}`.trim()

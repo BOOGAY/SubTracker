@@ -1,5 +1,4 @@
-import http from 'node:http'
-import https from 'node:https'
+import { requestNotificationText } from './notification-http'
 import {
   DEFAULT_NOTIFICATION_WEBHOOK_PAYLOAD_TEMPLATE,
   DEFAULT_APP_LOCALE,
@@ -15,6 +14,7 @@ import { getResolvedAppLocale, getSetting, setSetting } from './settings.service
 import { validateNotificationTargetUrl } from './notification-url.service'
 import {
   buildDispatchParamsFromDedupEntries,
+  withDeliveryClaim,
   type NotificationDedupEntry,
   type NotificationDispatchParams
 } from './notification-merge.service'
@@ -100,9 +100,18 @@ function buildTemplateValues(params: { eventType: WebhookEventType | 'test'; pay
   }
 }
 
-function applyPayloadTemplate(template: string, params: { eventType: WebhookEventType | 'test'; payload: DeliveryPayload }) {
-  const values = buildTemplateValues(params)
-  return Object.entries(values).reduce((result, [key, value]) => result.replaceAll(`{{${key}}}`, value), template)
+function applyPayloadTemplate(
+  template: string, params: { eventType: WebhookEventType | 'test'; payload: DeliveryPayload }, json: boolean
+) {
+  const values: Record<string, string> = buildTemplateValues(params)
+  // Expand only tokens in the original template. Never re-interpret dollar
+  // signs or template syntax inside a subscription name or note.
+  let quoted = false
+  return template.replace(json ? /\\.|"|\{\{([a-z_]+)\}\}/g : /\{\{([a-z_]+)\}\}/g, (token, key) => {
+    if (token === '"') quoted = !quoted
+    if (!key || !Object.hasOwn(values, key)) return token
+    return quoted ? JSON.stringify(values[key]).slice(1, -1) : values[key]
+  })
 }
 
 async function resolveWebhookLocale(locale?: AppLocale) {
@@ -119,36 +128,10 @@ async function sendWebhookRequest(
     locale
   })
   const headers = parseHeaders(input.headers)
-  const requestBody = applyPayloadTemplate(input.payloadTemplate, params)
-  const isHttps = target.protocol === 'https:'
-  const transport = isHttps ? https : http
-
-  return new Promise<{ statusCode: number; responseBody: string }>((resolve, reject) => {
-    const req = transport.request(
-      target,
-      {
-        method: input.requestMethod,
-        headers: {
-          ...headers,
-          'Content-Length': Buffer.byteLength(requestBody).toString()
-        },
-        ...(isHttps ? { agent: new https.Agent({ rejectUnauthorized: !input.ignoreSsl }) } : {})
-      },
-      (res) => {
-        const chunks: Buffer[] = []
-        res.on('data', (chunk) => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
-        res.on('end', () => {
-          resolve({
-            statusCode: res.statusCode ?? 0,
-            responseBody: Buffer.concat(chunks).toString('utf8')
-          })
-        })
-      }
-    )
-
-    req.on('error', reject)
-    req.write(requestBody)
-    req.end()
+  const contentType = Object.entries(headers).find(([name]) => name.toLowerCase() === 'content-type')?.[1]
+  const requestBody = applyPayloadTemplate(input.payloadTemplate, params, /[/+]json\b/i.test(contentType ?? ''))
+  return requestNotificationText(target, {
+    method: input.requestMethod, headers, body: requestBody, ignoreSsl: input.ignoreSsl
   })
 }
 
@@ -198,7 +181,7 @@ export async function sendTestWebhookNotificationWithConfig(
     }
   }, locale)
 
-  if (result.statusCode >= 400) {
+  if (result.statusCode < 200 || result.statusCode >= 300) {
     throw new Error(`${getMessage(locale, 'api.errors.notifications.webhookTestFailed')}: HTTP ${result.statusCode} ${result.responseBody || ''}`.trim())
   }
 
@@ -318,6 +301,19 @@ export async function dispatchWebhookEvent(
     }
   }
 
+  return withDeliveryClaim('webhook', params, async available => {
+    if (!available) {
+      return { channel: 'webhook' as const, status: 'skipped' as const, message: 'webhook_in_progress' }
+    }
+    return deliverWebhook(available, config, _context)
+  })
+}
+
+async function deliverWebhook(
+  params: NotificationDispatchParams,
+  config: NotificationWebhookSettingsInput,
+  context: WebhookLocaleContext
+) {
   const pendingEntries = await resolvePendingWebhookEntries(params)
   if (pendingEntries !== null && pendingEntries.length === 0) {
     return {
@@ -327,14 +323,32 @@ export async function dispatchWebhookEvent(
     }
   }
 
-  const dispatchParams =
-    pendingEntries === null
-      ? params
-      : buildDispatchParamsFromDedupEntries(pendingEntries, {
-          resourceKey: params.resourceKey,
-          periodKey: params.periodKey
-        })
+  if (!pendingEntries) return sendWebhookGroup(params, config, context)
+  // Monetary placeholders describe one currency. Do not combine unlike
+  // amounts or require exchange rates to send a reminder.
+  const groupAmounts = /\{\{subscription_(?:amount|currency)\}\}/.test(config.payloadTemplate)
+  const groups = new Map<string, NotificationDedupEntry[]>()
+  for (const entry of pendingEntries) {
+    const key = groupAmounts ? entry.payload.currency : ''
+    const group = groups.get(key)
+    if (group) group.push(entry)
+    else groups.set(key, [entry])
+  }
+  const results = []
+  for (const entries of groups.values()) {
+    const group = buildDispatchParamsFromDedupEntries(entries, {
+      resourceKey: params.resourceKey, periodKey: params.periodKey, locale: context.locale
+    })
+    results.push(await sendWebhookGroup(group, config, context))
+  }
+  return results.find(result => result.status === 'failed') ?? results[0]
+}
 
+async function sendWebhookGroup(
+  dispatchParams: NotificationDispatchParams,
+  config: NotificationWebhookSettingsInput,
+  context: WebhookLocaleContext
+) {
   const deliveryEntries = dispatchParams.dedupEntries?.length
     ? dispatchParams.dedupEntries
     : [
@@ -351,16 +365,17 @@ export async function dispatchWebhookEvent(
   const targets = await ensureWebhookDeliveryRecords(deliveryEntries, dispatchParams.payload, config)
 
   try {
-    const locale = await resolveWebhookLocale(_context.locale)
+    const locale = await resolveWebhookLocale(context.locale)
     const result = await sendWebhookRequest(config, {
       eventType: dispatchParams.eventType,
       payload: dispatchParams.payload
     }, locale)
 
+    const status: 'success' | 'failed' = result.statusCode >= 200 && result.statusCode < 300 ? 'success' : 'failed'
     await updateWebhookDeliveryRecords(
       targets,
       {
-        status: result.statusCode >= 400 ? 'failed' : 'success',
+        status,
         responseCode: result.statusCode,
         responseBody: result.responseBody
       },
@@ -368,12 +383,10 @@ export async function dispatchWebhookEvent(
       config
     )
 
-    const status: 'success' | 'failed' = result.statusCode >= 400 ? 'failed' : 'success'
-
     return {
       channel: 'webhook' as const,
       status,
-      message: result.statusCode >= 400 ? `webhook_http_${result.statusCode}` : undefined
+      message: status === 'failed' ? `webhook_http_${result.statusCode}` : undefined
     }
   } catch (error) {
     await updateWebhookDeliveryRecords(

@@ -65,6 +65,22 @@ export async function cleanupNotificationDedupSettingsOncePerDay(now = new Date(
   })
 }
 
+async function refreshForSchedule() {
+  // A usable fallback is not a successful refresh for the daily gate.
+  if ((await refreshExchangeRates()).isStale) throw new Error('Stale exchange rates')
+}
+
+async function runScanStep(name: string, run: () => Promise<unknown>) {
+  try {
+    await run()
+    return true
+  } catch {
+    // A provider error may include a private URL or other request details.
+    console.error(getMessage(DEFAULT_APP_LOCALE, 'scheduler.logs.reminderScanFailed'), name)
+    return false
+  }
+}
+
 export function startSchedulers() {
   const refreshRatesCronGate = parseDailyCronForTimezoneGate(config.cronRefreshRates)
   cron.schedule(refreshRatesCronGate?.triggerCron ?? config.cronRefreshRates, async () => {
@@ -75,9 +91,7 @@ export function startSchedulers() {
           await getAppTimezone(),
           refreshRatesCronGate.localHour,
           new Date(),
-          async () => {
-            await refreshExchangeRates()
-          }
+          refreshForSchedule
         )
         if (executed) {
           console.log(getMessage(DEFAULT_APP_LOCALE, 'scheduler.logs.exchangeRatesRefreshed'))
@@ -85,24 +99,25 @@ export function startSchedulers() {
         return
       }
 
-      await refreshExchangeRates()
+      await refreshForSchedule()
       console.log(getMessage(DEFAULT_APP_LOCALE, 'scheduler.logs.exchangeRatesRefreshed'))
-    } catch (e) {
-      console.error(getMessage(DEFAULT_APP_LOCALE, 'scheduler.logs.exchangeRateRefreshFailed'), e)
+    } catch {
+      console.error(getMessage(DEFAULT_APP_LOCALE, 'scheduler.logs.exchangeRateRefreshFailed'))
     }
   })
 
   cron.schedule(config.cronScan, async () => {
-    try {
-      await autoRenewDueSubscriptions()
-      await reconcileExpiredSubscriptions()
-      await cleanupNotificationDedupSettingsOncePerDay()
-      const result = await scanRenewalNotifications()
-      logReminderScan(result)
-      const planResult = await scanNotificationPlans()
-      console.log(formatNotificationPlanScan(planResult))
-    } catch (e) {
-      console.error(getMessage(DEFAULT_APP_LOCALE, 'scheduler.logs.reminderScanFailed'), e)
-    }
+    const renewed = await runScanStep('autoRenewDueSubscriptions', autoRenewDueSubscriptions)
+    // A failed payment transaction leaves the old due date intact. Defer
+    // decisions about those rows, but keep independent reminders running.
+    const scope = { skipDueAutoRenew: !renewed }
+    await runScanStep('reconcileExpiredSubscriptions', () => reconcileExpiredSubscriptions(new Date(), scope))
+    await runScanStep('cleanupNotificationDedupSettings', cleanupNotificationDedupSettingsOncePerDay)
+    await runScanStep('scanRenewalNotifications', async () => {
+      logReminderScan(await scanRenewalNotifications(new Date(), scope))
+    })
+    await runScanStep('scanNotificationPlans', async () => {
+      console.log(formatNotificationPlanScan(await scanNotificationPlans()))
+    })
   })
 }

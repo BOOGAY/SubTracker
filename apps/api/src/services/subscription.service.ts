@@ -185,12 +185,13 @@ export async function autoRenewDueSubscriptions(today = new Date()) {
   return renewedCount
 }
 
-export async function reconcileExpiredSubscriptions(today = new Date()) {
+export async function reconcileExpiredSubscriptions(today = new Date(), options: { skipDueAutoRenew?: boolean } = {}) {
   const timezone = await getAppTimezone()
   const cutoff = startOfDayDateInTimezone(today, timezone)
   const result = await prisma.subscription.updateMany({
     where: {
       status: 'active',
+      ...(options.skipDueAutoRenew ? { autoRenew: false } : {}),
       nextRenewalDate: {
         lt: cutoff
       }

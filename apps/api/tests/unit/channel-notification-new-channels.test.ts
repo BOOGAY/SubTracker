@@ -174,11 +174,7 @@ const dispatchParams: NotificationDispatchParams = {
 }
 
 function mockFetchResponse(options: { status: number; body: string }) {
-  channelState.fetchMock.mockResolvedValueOnce({
-    ok: options.status >= 200 && options.status < 300,
-    status: options.status,
-    text: vi.fn(async () => options.body)
-  })
+  channelState.fetchMock.mockResolvedValueOnce(new Response(options.body, { status: options.status }))
 }
 
 describe('channel notification new direct channels', () => {
@@ -196,6 +192,33 @@ describe('channel notification new direct channels', () => {
     channelState.resetStore()
     channelState.resetSettings()
     vi.stubGlobal('fetch', channelState.fetchMock)
+  })
+
+  it('bounds diagnostics for a large fetch error and preserves valid provider JSON beyond the preview size', async () => {
+    const { sendTestBarkNotificationWithConfig } = await import('../../src/services/channel-notification.service')
+    const config = { serverUrl: 'https://bark.example.com', deviceKey: 'test', isArchive: false }
+    const data = 'a'.repeat(512 * 1024)
+    mockFetchResponse({ status: 502, body: 'upstream failed ' + data })
+    const error = await sendTestBarkNotificationWithConfig(config).catch((e: Error) => e)
+    if (!(error instanceof Error)) throw new Error('Expected provider failure')
+    expect(error.message.length).toBeLessThan(66000)
+    expect(error.message).toContain('HTTP 502 upstream failed')
+    expect(error.message).toMatch(/\[truncated\]$/)
+    mockFetchResponse({ status: 200, body: JSON.stringify({ code: 200, data }) })
+    await expect(sendTestBarkNotificationWithConfig(config)).resolves.toEqual({ success: true })
+  })
+
+  it('bounds diagnostics for Apprise under the default TLS policy', async () => {
+    const { syncAppriseConfig } = await import('../../src/services/apprise-notification.service')
+    mockFetchResponse({ status: 500, body: 'error ' + 'x'.repeat(512 * 1024) })
+    const error = await syncAppriseConfig({
+      apiBaseUrl: 'https://apprise.example.com', key: 'test', ignoreSsl: false,
+      targets: [{ id: 'target', name: 'Primary', url: 'mailto://test@example.invalid', enabled: true }],
+      lastSyncStatus: 'idle', lastSyncAt: null, lastSyncError: null
+    }).catch((e: Error) => e)
+    if (!(error instanceof Error)) throw new Error('Expected sync failure')
+    expect(error.message.length).toBeLessThan(66000)
+    expect(error.message).toMatch(/\[truncated\]$/)
   })
 
   it('sends bark test notifications with the expected payload', async () => {

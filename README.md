@@ -113,7 +113,7 @@ JSON prices can use formats such as `12,99 €`, `1.234,56 EUR` and `USD 1,234.5
 
 Keep the ZIP private. It can contain notification and AI provider credentials. Preview checks the manifest, notification plans, record references and local logo files before issuing a restore token. Older v1 archives without independent plans are supported.
 
-Replace restores business data and settings, including unreferenced library logos. Local login credentials, session secrets and the selected interface language stay in place. Append skips existing subscription and payment IDs and reuses tags by name. When keeping your settings, the imported calendar dates use your current timezone.
+Replace restores business data and settings, including unreferenced library logos. Local login credentials, session secrets and the selected interface language stay in place. Append skips existing subscription and payment IDs and reuses tags by name. If a local tag has the same ID under a different name, the imported tag gets a new ID. Its subscriptions and any restored tag budgets use that ID. When keeping your settings, the imported calendar dates use your current timezone.
 
 The database changes commit in one transaction. New logos have separate filenames and the old logos remain until the commit succeeds. A process crash or cleanup failure can leave unused files. Review the logo library after an interrupted restore. Run a single API instance and avoid concurrent edits during recovery.
 
@@ -123,8 +123,9 @@ Each subscription can have up to 20 plans with separate amounts, schedules, and 
 
 - On `PATCH /api/v1/subscriptions/:id`, omit `notificationPlans` to leave plans alone. An empty array clears them. A populated array replaces the set. Keep the original `id` on existing plans and omit it on new ones.
 - Send `expectedNotificationPlans` with the original `{ id, updatedAt }` for every plan, including removed rows. Legacy clients without snapshots retain replacement semantics without stale-edit protection. For submissions with no IDs, only exact matches with unchanged multiplicity keep their IDs.
-- Each channel tracks delivery by plan ID, date, and time. Successful channels skip retries while another channel is failing, even past the standard retention window. Catch-up preserves an upcoming reminder later today in the configured timezone.
-- Manual and scheduled scans share an in-process guard. Run one scheduler instance per database. There is no cross-process delivery lock.
+- Each channel tracks delivery by plan ID, date, and time. If one channel fails, retries skip successful channels even after a long pause, provided the plan and period are unchanged. Catch-up preserves an upcoming reminder later today in the configured timezone.
+- Manual and scheduled scans share an in-process guard for plan notifications and subscription reminders. Run one scheduler instance per database. A lost acknowledgement or a crash before saving the result can still cause a duplicate.
+- Webhooks require a 2xx response within 15 seconds. Configure the final URL directly. Redirects count as failed attempts. When the template uses `{{subscription_amount}}` or `{{subscription_currency}}`, merged reminders send one request per currency. Set the JSON content type for automatic escaping of text inside JSON strings.
 
 Use `POST /api/v1/notifications/scan-debug` with `{"dryRun":true}` to preview reminders and plans at the same instant. Preview returns empty `channelResults` arrays because it does not send messages. For each due plan, `nextDateAfterDelivery` is the projected date after successful delivery. A null value means delivery would disable the plan. Check `notificationPlans.failures` for invalid schedules.
 
