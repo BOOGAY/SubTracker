@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { createTempDatabase } from './temp-database'
 import { NotificationPlanSchema, NotificationWebhookSettingsSchema, SettingsSchema } from '@subtracker/shared'
 import AdmZip from 'adm-zip'
+import Fastify from 'fastify'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { formatDateInTimezone } from '../../src/utils/timezone'
 import { createLogoStorage } from '../../src/services/logo-storage'
@@ -112,6 +113,59 @@ async function snapshot() {
 }
 
 describe('business backup recovery against isolated SQLite and logo storage', () => {
+  it.each([
+    { mode: 'replace', restoreSettings: false, blocked: true },
+    { mode: 'append', restoreSettings: true, blocked: true },
+    { mode: 'append', restoreSettings: false, blocked: false }
+  ] as const)('guards settings during $mode staging with restoreSettings=$restoreSettings', async ({ mode, restoreSettings, blocked }) => {
+    const { settingsRoutes } = await import('../../src/routes/settings')
+    const { notificationRoutes } = await import('../../src/routes/notifications')
+    const { exchangeRateRoutes } = await import('../../src/routes/exchange-rates')
+    const app = Fastify()
+    await app.register(settingsRoutes)
+    await app.register(notificationRoutes)
+    await app.register(exchangeRateRoutes)
+    await db.setting.create({ data: { key: 'baseCurrency', valueJson: 'CNY' } })
+    await db.exchangeRateSnapshot.upsert({
+      where: { baseCurrency: 'CNY' }, update: {},
+      create: { baseCurrency: 'CNY', ratesJson: { CNY: 1, USD: 0.14 }, fetchedAt: new Date(), provider: 'fixture' }
+    })
+    const { importToken } = await inspect(archive())
+    let release!: () => void
+    const staging = new Promise<void>(resolve => { release = resolve })
+    writes.mockImplementationOnce(async () => {
+      await staging
+      throw new Error('staging aborted')
+    })
+    const pending = backup.commitSubtrackerBackup({ importToken, mode, restoreSettings })
+    const failed = expect(pending).rejects.toThrow('staging aborted')
+    try {
+      await vi.waitFor(() => expect(writes).toHaveBeenCalled())
+      for (const [method, url] of [
+        ['GET', '/settings'], ['PATCH', '/settings'],
+        ['GET', '/notifications/webhook'], ['PUT', '/notifications/webhook'],
+        ['GET', '/exchange-rates/latest']
+      ] as const) {
+        const response = await app.inject({ method, url })
+        if (blocked) {
+          expect(response.statusCode).toBe(409)
+          expect(response.json().error.code).toBe('subtracker_restore_busy')
+        } else {
+          expect(response.statusCode).toBe(method === 'GET' ? 200 : 422)
+        }
+      }
+    } finally {
+      release()
+      await failed
+      try {
+        expect((await app.inject({ method: 'GET', url: '/settings' })).statusCode).toBe(200)
+        expect((await app.inject({ method: 'GET', url: '/notifications/webhook' })).statusCode).toBe(200)
+      } finally {
+        await app.close()
+      }
+    }
+  })
+
   it('refuses an unrepresentable renewal before authorizing a replacement', async () => {
     const before = await snapshot()
     const manifest = archive()

@@ -34,6 +34,7 @@ import {
 import { syncAppriseConfig } from '../services/apprise-notification.service'
 import { queueSavedApprise } from '../services/apprise-queue'
 import { createSubtrackerBackupArchive } from '../services/subtracker-backup.service'
+import { requireStableSettings } from './restore-guard'
 
 function hasDirectForgotPasswordChannelEnabled(settings: {
   emailNotificationsEnabled: boolean
@@ -440,12 +441,12 @@ export async function settingsRoutes(app: FastifyInstance) {
     return reply.send(archive.buffer)
   })
 
-  app.get('/settings', async (_, reply) => {
+  app.get('/settings', { preHandler: requireStableSettings }, async (_, reply) => {
     const settings = await getAppSettings()
     return sendOk(reply, settings)
   })
 
-  app.patch('/settings', async (request, reply) => {
+  app.patch('/settings', { preHandler: requireStableSettings }, async (request, reply) => {
     const locale = request.locale ?? detectRequestLocale(request)
     const rawBody = request.body as Record<string, unknown> | null | undefined
     if (rawBody && typeof rawBody === 'object' && ('systemDefaultLocale' in rawBody || 'appLocale' in rawBody)) {

@@ -5,7 +5,7 @@ import { createPinia, setActivePinia } from 'pinia'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import type { AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api } from '@/composables/api'
+import { api, BackupRejectedError } from '@/composables/api'
 import { cacheSavedSettings, SETTINGS_QUERY_KEY, useSettingsQuery } from '@/composables/settings-query'
 import { useAuthStore } from '@/stores/auth'
 import { clearAuthSession, getStoredToken, saveAuthSession } from '@/utils/auth-storage'
@@ -38,6 +38,24 @@ beforeEach(() => {
 afterEach(clearAuthSession)
 
 describe('session changes during requests', () => {
+  it('distinguishes a rejected restore from an unknown outcome', async () => {
+    saveAuthSession('one', 'owner')
+    for (const [status, code, rejected] of [
+      [400, 'subtracker_backup_commit_failed', true],
+      [422, 'validation_error', true],
+      [502, 'subtracker_backup_commit_failed', false],
+      [400, 'unknown', false]
+    ] as const) {
+      adapter.mockImplementationOnce(async (config: InternalAxiosRequestConfig) => {
+        throw { config, response: { status, data: { error: { code, message: 'restore failed' } } } }
+      })
+      const result = await api.commitSubtrackerBackup({ importToken: 'test', mode: 'replace', restoreSettings: true })
+        .catch(error => error)
+      expect(result).toBeInstanceOf(Error)
+      expect(result instanceof BackupRejectedError).toBe(rejected)
+    }
+  })
+
   it('binds a request before a same-turn session change', async () => {
     saveAuthSession('one', 'owner')
     rejectAfter(Promise.resolve())

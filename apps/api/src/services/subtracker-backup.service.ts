@@ -570,7 +570,11 @@ async function buildTagRestoreMap(tx: Prisma.TransactionClient, manifest: Backup
 }
 
 type RestoredLogo = Awaited<ReturnType<typeof saveImportedLogoBuffer>>
-let restoring = false
+let restoring: 'items' | 'settings' | undefined
+
+export function isRestoringSettings() {
+  return restoring === 'settings'
+}
 
 async function removeLogoFiles(filenames: string[]) {
   const results = await Promise.allSettled(filenames.map(filename =>
@@ -608,7 +612,7 @@ export async function commitSubtrackerBackup(
   }
   if (restoring) throw new Error(getMessage(locale, 'api.errors.imports.subtrackerRestoreBusy'))
   previewCache.delete(input.importToken)
-  restoring = true
+  restoring = input.mode === 'replace' || input.restoreSettings ? 'settings' : 'items'
   const batch = Symbol('backup')
   const staged = new Map<string, RestoredLogo>()
   const retained = new Set<string>()
@@ -648,7 +652,7 @@ export async function commitSubtrackerBackup(
       if (!committed) await logoStorage.discard(batch)
     } finally {
       logoStorage.release(batch)
-      restoring = false
+      restoring = undefined
     }
   }
 }

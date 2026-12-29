@@ -10,12 +10,13 @@
           ref="fileInputRef"
           type="file"
           accept=".zip,application/zip"
+          :disabled="committing"
           class="hidden-input"
           @change="handleFileChange"
         />
-        <n-button @click="pickFile">{{ t('subscriptions.backupModal.pickZip') }}</n-button>
-        <span class="file-name">{{ selectedFileName || t('subscriptions.backupModal.noFileSelected') }}</span>
-        <n-button type="primary" :disabled="!selectedFile" :loading="inspecting" @click="inspectFile">
+        <n-button :disabled="committing" @click="pickFile">{{ t('subscriptions.backupModal.pickZip') }}</n-button>
+        <span class="file-name">{{ selectedFile?.name || t('subscriptions.backupModal.noFileSelected') }}</span>
+        <n-button type="primary" :disabled="!selectedFile || committing" :loading="inspecting" @click="inspectFile">
           {{ t('subscriptions.backupModal.previewBackup') }}
         </n-button>
       </n-space>
@@ -50,7 +51,7 @@
 
         <n-card :title="t('subscriptions.backupModal.restoreMode')" size="small">
           <n-space vertical>
-            <n-radio-group v-model:value="restoreMode">
+            <n-radio-group v-model:value="restoreMode" :disabled="committing">
               <n-space vertical>
                 <n-radio value="replace">{{ t('subscriptions.backupModal.replaceMode') }}</n-radio>
                 <n-radio value="append">{{ t('subscriptions.backupModal.appendMode') }}</n-radio>
@@ -66,7 +67,7 @@
                 {{ t('subscriptions.backupModal.appendHelp') }}
               </n-alert>
               <div class="switch-row">
-                <n-switch v-model:value="restoreSettings" />
+                <n-switch v-model:value="restoreSettings" :disabled="committing" />
                 <span class="switch-inline-label">{{ t('subscriptions.backupModal.restoreSettingsLabel') }}</span>
               </div>
             </template>
@@ -98,8 +99,8 @@
       </template>
 
       <n-space justify="end">
-        <n-button @click="close">{{ t('common.actions.cancel') }}</n-button>
-        <n-button type="primary" :disabled="!preview" :loading="committing" @click="commitImport">
+        <n-button :disabled="committing" @click="close">{{ t('common.actions.cancel') }}</n-button>
+        <n-button type="primary" :disabled="!preview || inspecting || busy" :loading="committing" @click="commitImport">
           {{ t('subscriptions.backupModal.confirmRestore') }}
         </n-button>
       </n-space>
@@ -108,28 +109,30 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 import { useWindowSize } from '@vueuse/core'
 import { NAlert, NButton, NCard, NGrid, NGridItem, NModal, NRadio, NRadioGroup, NSpace, NSwitch } from 'naive-ui'
 import { t } from '@/locales'
-import { api } from '@/composables/api'
+import { api, BackupRejectedError } from '@/composables/api'
 import type { SubtrackerBackupInspectResult } from '@/types/api'
 import { useLocalizedMessage } from '@/utils/localized-message'
 
 const props = defineProps<{
   show: boolean
+  busy: boolean
 }>()
 
 const emit = defineEmits<{
   close: []
   imported: [result: { mode: 'replace' | 'append'; restoredSettings: boolean }]
+  unconfirmed: [restoreSettings: boolean]
 }>()
 
 const { width } = useWindowSize()
 const message = useLocalizedMessage()
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const selectedFile = ref<File | null>(null)
-const selectedFileName = ref('')
 const preview = ref<SubtrackerBackupInspectResult | null>(null)
 const inspecting = ref(false)
 const committing = ref(false)
@@ -174,52 +177,70 @@ function pickFile() {
   fileInputRef.value?.click()
 }
 
-function handleFileChange(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0]
-  selectedFile.value = file ?? null
-  selectedFileName.value = file?.name ?? ''
+function selectFile(file: File | null) {
+  selectedFile.value = file
+  inspecting.value = false
   preview.value = null
   restoreMode.value = 'replace'
   restoreSettings.value = false
 }
 
+function handleFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  if (!committing.value) selectFile(input.files?.[0] ?? null)
+  input.value = ''
+}
+
+watch(() => props.show, (show) => {
+  if (!show) selectFile(null)
+})
+onBeforeRouteLeave(() => !committing.value)
+
 async function inspectFile() {
-  if (!selectedFile.value) return
+  const file = selectedFile.value
+  if (!file || inspecting.value || committing.value) return
 
   inspecting.value = true
+  preview.value = null
   try {
-    const base64 = await readFileAsBase64(selectedFile.value)
-    preview.value = await api.inspectSubtrackerBackup({
-      filename: selectedFile.value.name,
-      contentType: selectedFile.value.type || 'application/zip',
+    const base64 = await readFileAsBase64(file)
+    if (selectedFile.value !== file) return
+    const result = await api.inspectSubtrackerBackup({
+      filename: file.name,
+      contentType: file.type || 'application/zip',
       base64
     })
+    if (selectedFile.value !== file) return
+    preview.value = result
     message.success(t('subscriptions.backupModal.previewGenerated'))
   } catch (error) {
-    preview.value = null
+    if (selectedFile.value !== file) return
     message.error(normalizePreviewErrorMessage(error))
   } finally {
-    inspecting.value = false
+    if (selectedFile.value === file) inspecting.value = false
   }
 }
 
 async function commitImport() {
-  if (!preview.value) return
+  if (!preview.value || inspecting.value || committing.value || props.busy) return
 
+  const includeSettings = restoreMode.value === 'replace' || restoreSettings.value
   committing.value = true
   try {
     const result = await api.commitSubtrackerBackup({
       importToken: preview.value.importToken,
       mode: restoreMode.value,
-      restoreSettings: restoreMode.value === 'replace' ? true : restoreSettings.value
+      restoreSettings: includeSettings
     })
     message.success(buildRestoreSuccessMessage(result))
     emit('imported', {
       mode: result.mode,
       restoredSettings: result.restoredSettings
     })
-    close()
   } catch (error) {
+    // The token is single-use. A missing response does not mean rollback.
+    preview.value = null
+    if (!(error instanceof BackupRejectedError)) emit('unconfirmed', includeSettings)
     message.error(error instanceof Error ? error.message : t('subscriptions.backupModal.restoreFailed'))
   } finally {
     committing.value = false
@@ -227,13 +248,11 @@ async function commitImport() {
 }
 
 function close() {
-  emit('close')
+  if (!committing.value) emit('close')
 }
 
 function handleShowUpdate(value: boolean) {
-  if (!value) {
-    emit('close')
-  }
+  if (!value) close()
 }
 
 function readFileAsBase64(file: File) {

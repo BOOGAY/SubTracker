@@ -52,6 +52,8 @@ const client = axios.create({
 
 const LOGO_REQUEST_TIMEOUT_MS = 60000
 
+export class BackupRejectedError extends Error {}
+
 client.interceptors.request.use((request) => {
   const token = getStoredToken()
   if (!isPageSessionCurrent(token)) {
@@ -94,6 +96,12 @@ client.interceptors.response.use(
       : null
     const message = firstFieldError || errorPayload?.message
     const fallback = getMessage(getAppLocale(), 'common.errors.requestFailed')
+    if (error?.config?.url === '/import/subtracker/commit' && (
+      (error.response?.status === 400 && errorPayload?.code === 'subtracker_backup_commit_failed') ||
+      (error.response?.status === 422 && errorPayload?.code === 'validation_error')
+    )) {
+      return Promise.reject(new BackupRejectedError(message || fallback))
+    }
     return Promise.reject(new Error(message || error.message || fallback))
   }
 )

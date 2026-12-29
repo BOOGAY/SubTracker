@@ -166,6 +166,7 @@ import { t } from '@/locales'
 import { api } from '@/composables/api'
 import { BUDGET_STATISTICS_QUERY_KEY, useBudgetStatisticsQuery } from '@/composables/budget-statistics-query'
 import { cacheSavedSettings, SETTINGS_QUERY_KEY, useSettingsQuery } from '@/composables/settings-query'
+import { beginSettingsWrite } from '@/composables/backup-queries'
 import { TAGS_QUERY_KEY, useTagsQuery } from '@/composables/tags-query'
 import ChartView from '@/components/ChartView.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -355,6 +356,7 @@ async function saveTagBudgets(tagBudgets: Record<string, number>) {
     return
   }
   saving.value = true
+  const finishWrite = beginSettingsWrite()
   try {
     const result = await api.updateSettings({ tagBudgets })
     tagBudgetModalVisible.value = false
@@ -373,6 +375,7 @@ async function saveTagBudgets(tagBudgets: Record<string, number>) {
     message.error(error instanceof Error ? error.message : t('common.errors.requestFailed'))
   } finally {
     saving.value = false
+    finishWrite()
   }
 }
 

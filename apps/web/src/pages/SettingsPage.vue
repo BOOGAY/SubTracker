@@ -697,7 +697,7 @@
                 <div class="card-muted">{{ t('settings.helps.backup') }}</div>
                 <n-space class="settings-actions settings-actions--wrap" wrap>
                   <n-button type="primary" @click="exportBackup">{{ t('settings.buttons.exportBackup') }}</n-button>
-                  <n-button type="success" ghost @click="showSubtrackerBackupModal = true">{{ t('settings.buttons.restoreBackup') }}</n-button>
+                  <n-button type="success" ghost :disabled="backupBusy" @click="showSubtrackerBackupModal = true">{{ t('settings.buttons.restoreBackup') }}</n-button>
                 </n-space>
               </n-space>
             </n-card>
@@ -747,8 +747,10 @@
 
     <subtracker-backup-modal
       :show="showSubtrackerBackupModal"
+      :busy="backupBusy"
       @close="showSubtrackerBackupModal = false"
       @imported="handleSubtrackerBackupImported"
+      @unconfirmed="refreshAppQueries"
     />
 
     <wallos-import-modal
@@ -826,6 +828,7 @@ import {
 } from '@vicons/ionicons5'
 import { t, getDefaultAiPromptByLocale, getDefaultAiSummaryPromptByLocale } from '@/locales'
 import { api } from '@/composables/api'
+import { beginSettingsWrite, hasPendingSettingsWrite, resetBackupQueries } from '@/composables/backup-queries'
 import { EXCHANGE_RATE_SNAPSHOT_QUERY_KEY, useExchangeRateSnapshotQuery } from '@/composables/exchange-rate-query'
 import { NOTIFICATION_WEBHOOK_QUERY_KEY, useNotificationWebhookQuery } from '@/composables/notification-webhook-query'
 import { cacheSavedSettings, SETTINGS_QUERY_KEY, useEditableSettings, useSettingsQuery } from '@/composables/settings-query'
@@ -1027,6 +1030,7 @@ const sourceCurrency = ref('USD')
 const targetCurrency = ref('CNY')
 const converterAmount = ref(1)
 const showSubtrackerBackupModal = ref(false)
+const backupBusy = computed(() => hasPendingSettingsWrite.value || savingBasicSettings.value || savingCredentials.value)
 const showWallosImportModal = ref(false)
 const showAppriseTargetsModal = ref(false)
 const showNotificationTemplatesModal = ref(false)
@@ -1381,6 +1385,7 @@ async function saveSettingsPatch(patch: Partial<Settings>) {
     message.error(t('settings.messages.loadSettingsFailed'))
     return
   }
+  const finishWrite = beginSettingsWrite()
   try {
     const result = await api.updateSettings(patch)
     await cacheSavedSettings(queryClient, result)
@@ -1390,6 +1395,8 @@ async function saveSettingsPatch(patch: Partial<Settings>) {
     message.error(error instanceof Error ? error.message : t('common.errors.requestFailed'))
     // A lost acknowledgement may still have changed recovery access.
     if (authStore.token && authStore.token === getStoredToken()) await reloadSettings()
+  } finally {
+    finishWrite()
   }
 }
 
@@ -1662,6 +1669,7 @@ function handleAiPresetChange(value: AiProviderPreset) {
 async function refreshRates() {
   if (refreshingRates.value || savingBasicSettings.value) return
   refreshingRates.value = true
+  const finishWrite = beginSettingsWrite()
   const session = authStore.token
   try {
     const updated = await api.refreshExchangeRates()
@@ -1678,6 +1686,7 @@ async function refreshRates() {
     if (session === authStore.token) message.error(error instanceof Error ? error.message : t('common.errors.requestFailed'))
   } finally {
     refreshingRates.value = false
+    finishWrite()
   }
 }
 
@@ -1872,19 +1881,14 @@ function downloadBlob(blob: Blob, filename: string) {
   window.URL.revokeObjectURL(url)
 }
 
-function refreshAppQueries() {
-  queryClient.removeQueries({ queryKey: ['subscriptions'] })
-  queryClient.removeQueries({ queryKey: ['tags'] })
-  queryClient.removeQueries({ queryKey: ['statistics-overview'] })
-  queryClient.removeQueries({ queryKey: ['statistics-budgets'] })
-  queryClient.removeQueries({ queryKey: ['calendar-events'] })
-  queryClient.removeQueries({ queryKey: SETTINGS_QUERY_KEY })
-  queryClient.removeQueries({ queryKey: EXCHANGE_RATE_SNAPSHOT_QUERY_KEY })
-  queryClient.removeQueries({ queryKey: NOTIFICATION_WEBHOOK_QUERY_KEY })
+function refreshAppQueries(restoredSettings: boolean) {
+  if (authStore.token && authStore.token === getStoredToken()) {
+    void resetBackupQueries(queryClient, restoredSettings)
+  }
 }
 
 function handleSubtrackerBackupImported(result: { mode: 'replace' | 'append'; restoredSettings: boolean }) {
-  refreshAppQueries()
+  refreshAppQueries(result.restoredSettings)
   showSubtrackerBackupModal.value = false
   message.success(
     result.mode === 'replace'
@@ -1899,6 +1903,7 @@ async function saveWebhook() {
   if (!webhookQueryData.value || savingWebhookSettings.value) return
   if (!validateWebhookSettings('save')) return
   savingWebhookSettings.value = true
+  const finishWrite = beginSettingsWrite()
   try {
     const saved = await api.updateNotificationWebhook({
       url: webhookForm.url.trim(),
@@ -1917,6 +1922,7 @@ async function saveWebhook() {
     if (authStore.token && authStore.token === getStoredToken()) await reloadWebhook()
   } finally {
     savingWebhookSettings.value = false
+    finishWrite()
   }
 }
 

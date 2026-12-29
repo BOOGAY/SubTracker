@@ -15,6 +15,7 @@ import {
 } from '@subtracker/shared'
 import { sendError, sendOk } from '../http'
 import { detectRequestLocale } from '../i18n'
+import { requireStableSettings } from './restore-guard'
 import {
   sendTestBarkNotification,
   sendTestBarkNotificationWithConfig,
@@ -58,12 +59,12 @@ const AppriseNotificationTestSchema = AppriseConfigSchema.partial().extend({
 })
 
 export async function notificationRoutes(app: FastifyInstance) {
-  app.get('/notifications/webhook', async (_, reply) => {
+  app.get('/notifications/webhook', { preHandler: requireStableSettings }, async (_, reply) => {
     const current = await getPrimaryWebhookEndpoint()
     return sendOk(reply, current)
   })
 
-  app.put('/notifications/webhook', async (request, reply) => {
+  app.put('/notifications/webhook', { preHandler: requireStableSettings }, async (request, reply) => {
     const parsed = NotificationWebhookSettingsSchema.safeParse(request.body)
     if (!parsed.success) {
       return sendError(reply, 422, 'validation_error', 'api.errors.validation.invalidWebhookSettingsPayload', parsed.error.flatten(), {

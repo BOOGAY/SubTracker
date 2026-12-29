@@ -1,14 +1,15 @@
 import { FastifyInstance } from 'fastify'
 import { sendError, sendOk } from '../http'
 import { getLatestSnapshot, refreshExchangeRates, snapshotDto } from '../services/exchange-rate.service'
+import { requireStableSettings } from './restore-guard'
 
 export async function exchangeRateRoutes(app: FastifyInstance) {
-  app.get('/exchange-rates/latest', async (_, reply) => {
+  app.get('/exchange-rates/latest', { preHandler: requireStableSettings }, async (_, reply) => {
     const snapshot = await getLatestSnapshot()
     return sendOk(reply, snapshot)
   })
 
-  app.post('/exchange-rates/refresh', async (_, reply) => {
+  app.post('/exchange-rates/refresh', { preHandler: requireStableSettings }, async (_, reply) => {
     try {
       return sendOk(reply, snapshotDto(await refreshExchangeRates(undefined, _.locale)))
     } catch {
